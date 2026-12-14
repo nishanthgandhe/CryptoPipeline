@@ -111,3 +111,21 @@ Supabase behave; check them against current docs before relying on them.
   indicators", "Daily at market close" for an hourly job). A component that parsed metrics
   with regexes (`ForecastCard.tsx`) was never rendered. Generate UI text from data the
   pipeline writes, not from hardcoded strings.
+
+## 7. Status after the fixes (branch `fix-known-limitations`, 2026-12-14)
+
+| Finding | Status |
+|---|---|
+| §1 Actions cron and Supabase pause | Not fixed here. The deployment stays offline. The cron is now daily, but GitHub still disables it after 60 days with no commits. |
+| §2 Supabase defaults (RLS, anon grants) | Fixed. `001_tables.sql` enables RLS and revokes anon on every table; tested. |
+| §3 Kraken key naming, 404 skip | Fixed and tested with recorded responses. DOGE maps to `XDGUSD`. |
+| §3 Dead or illiquid symbols | Fixed. `pipeline/symbols.txt` lists the 22 healthy symbols. |
+| §3 Stale blockchain.com files | Removed, along with `ingest_metrics.py`. |
+| §4 Schema not in git | Fixed. `db/migrations/` plus `pipeline/migrate.py`. |
+| §5 items 1–4, 6–8, 10 | Fixed (`pipeline/model.py`, `generate_insight.py`). Holt-Winters removed. |
+| §5 item 5 (30-day forecasts not evaluated) | Still open. Days 2–30 are recursive and not evaluated. |
+| §5 item 9 (single split, no intervals) | Still open. |
+| §6 Dashboard claims and refresh button | Fixed. The dashboard shows the stored evaluation text. |
+
+Result after the fixes: XGBoost beat naive on 0 of 22 symbols at 1 day (median MASE 1.052,
+`reports/eval/latest.md`).

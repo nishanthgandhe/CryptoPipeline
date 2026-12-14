@@ -1,208 +1,207 @@
-import os, json, time
+"""Ingest hourly OHLC candles into bronze_ticks.
+
+Recent candles come from Bitstamp. If Bitstamp fails (404 for an unlisted pair, a 5xx,
+or a network error) the symbol falls back to Kraken. With BACKFILL_DAYS > 0, Bitstamp is
+paged further back first. A failing symbol does not stop the others, but the script
+exits 1 at the end so the scheduled job shows as failed.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import time
 from datetime import datetime, timezone
-import requests
-from requests import HTTPError
+
 import psycopg
+import requests
 from dotenv import load_dotenv
+from requests import HTTPError
 
-load_dotenv()
+from symbols import get_symbols
 
-def get_conn():
-    host = os.getenv("DB_HOST")
-    db   = os.getenv("DB_NAME", "postgres")
-    user = os.getenv("DB_USER")
-    pwd  = os.getenv("DB_PASS")
-    port = int(os.getenv("DB_PORT", "5432"))
-    missing = [k for k,v in {"DB_HOST":host,"DB_NAME":db,"DB_USER":user,"DB_PASS":pwd}.items() if not v]
-    if missing:
-        raise RuntimeError(f"Missing DB envs: {missing}")
-    return psycopg.connect(host=host, dbname=db, user=user, password=pwd, port=port)  # , sslmode="require"
+log = logging.getLogger("ingest")
 
-def get_symbols():
-    raw = os.getenv("SYMBOLS", "BTC-USD")
-    return [s.strip() for s in raw.split(",") if s.strip()]
-
-HEADERS = {"User-Agent": "cryptopipe/0.1 (+https://github.com/you/cryptopipe)"}
+HEADERS = {"User-Agent": "cryptopipe/0.2"}
 STEP_SEC = 3600
 BITSTAMP_MAX = 1000
-KRAKEN_MAX = 720
+RECENT_LIMIT = 300
+RETRYABLE = (429, 500, 502, 503, 504)
+
+
+def get_conn() -> psycopg.Connection:
+    url = os.getenv("DATABASE_URL")
+    if url:
+        return psycopg.connect(url)
+    return psycopg.connect(
+        host=os.environ["DB_HOST"],
+        port=int(os.getenv("DB_PORT", "5432")),
+        dbname=os.getenv("DB_NAME", "postgres"),
+        user=os.environ["DB_USER"],
+        password=os.environ["DB_PASS"],
+    )
+
 
 def bitstamp_pair(symbol_std: str) -> str:
     return symbol_std.replace("-", "").lower()
 
+
 def kraken_pair(symbol_std: str) -> str:
     base, quote = symbol_std.split("-")
-    base = {"BTC": "XBT"}.get(base.upper(), base.upper())
+    base = {"BTC": "XBT", "DOGE": "XDG"}.get(base.upper(), base.upper())
     return f"{base}{quote.upper()}"
 
-def fetch_bitstamp_page(
-    symbol_code: str,
-    end_ts: int,
-    limit: int = BITSTAMP_MAX,
-    session: requests.Session | None = None,
-):
-   
-    s = session or requests.Session()
-    url = f"https://www.bitstamp.net/api/v2/ohlc/{symbol_code}/"
-    params = {
-        "step": STEP_SEC,
-        "limit": limit,
-        "end": end_ts,
-        "exclude_current_candle": "true",
+
+def _row(open_ts: int, o, h, low, c, v) -> dict:
+    return {
+        "openTime": open_ts * 1000,
+        "closeTime": (open_ts + STEP_SEC) * 1000,
+        "open": str(o),
+        "high": str(h),
+        "low": str(low),
+        "close": str(c),
+        "volume": str(v),
     }
-    r = s.get(url, params=params, timeout=20)
-    if r.status_code == 404:
-        return None
+
+
+def parse_bitstamp(payload: dict) -> list[dict]:
+    ohlc = ((payload or {}).get("data") or {}).get("ohlc") or []
+    rows = [_row(int(c["timestamp"]), c["open"], c["high"], c["low"], c["close"], c.get("volume", "0")) for c in ohlc]
+    return sorted(rows, key=lambda r: r["openTime"])
+
+
+def parse_kraken(payload: dict) -> list[dict]:
+    """Kraken keys the result by its own pair name (XBTUSD comes back as XXBTZUSD).
+
+    The last entry is the still-open candle (its time is after result["last"]); drop it so
+    a partial close is never stored.
+    """
+    if payload.get("error"):
+        raise RuntimeError(f"Kraken error: {payload['error']}")
+    keys = [k for k in payload.get("result", {}) if k != "last"]
+    if len(keys) != 1:
+        raise RuntimeError(f"unexpected Kraken result keys: {keys}")
+    last = payload["result"].get("last")
+    rows = [
+        _row(int(k[0]), k[1], k[2], k[3], k[4], k[6])
+        for k in payload["result"][keys[0]]
+        if last is None or int(k[0]) <= int(last)
+    ]
+    return sorted(rows, key=lambda r: r["openTime"])
+
+
+def fetch_bitstamp(symbol: str, session, end_ts: int, limit: int) -> list[dict]:
+    r = session.get(
+        f"https://www.bitstamp.net/api/v2/ohlc/{bitstamp_pair(symbol)}/",
+        params={"step": STEP_SEC, "limit": limit, "end": end_ts, "exclude_current_candle": "true"},
+        headers=HEADERS,
+        timeout=20,
+    )
     r.raise_for_status()
-    j = r.json()
-    ohlc = (j or {}).get("data", {}).get("ohlc", []) or []
-    out = []
-    for c in ohlc:
-        ts = int(c["timestamp"])
-        out.append({
-            "openTime": ts * 1000,
-            "closeTime": (ts + STEP_SEC) * 1000,
-            "open": c["open"],
-            "high": c["high"],
-            "low":  c["low"],
-            "close": c["close"],
-            "volume": c.get("volume", "0"),
-        })
-    return out
+    return parse_bitstamp(r.json())
 
-def backfill_bitstamp(symbol: str, backfill_days: int, conn):
-    code = bitstamp_pair(symbol)
-    now_sec = int(time.time())
-    earliest_needed = now_sec - backfill_days * 86400
-    end = now_sec
 
-    print(f"[{symbol}] Backfilling ~{backfill_days} days from Bitstamp…")
-
-    s = requests.Session()
-    total = 0
-    retries = 0
-
-    while True:
-        try:
-            page = fetch_bitstamp_page(code, end_ts=end, limit=BITSTAMP_MAX, session=s)
-        except HTTPError as e:
-            status = getattr(e.response, "status_code", None)
-            if status in (429, 500, 502, 503, 504) and retries < 5:
-                wait = 1.5 * (retries + 1)
-                print(f"[{symbol}] Transient HTTP {status}; retrying in {wait:.1f}s…")
-                time.sleep(wait)
-                retries += 1
-                continue
-            print(f"[{symbol}] HTTP error: {e}. Skipping the rest of this symbol.")
-            return
-        retries = 0
-
-        if page is None:
-            print(f"[{symbol}] Bitstamp pair '{code}' not found (404). Skipping.")
-            return
-        if not page:
-            break
-
-        rows = normalize_to_bronze_rows(symbol, page)
-        inserted = upsert_bronze(conn, rows)
-        total += inserted
-
-        earliest_in_page = min(int(p["openTime"] // 1000) for p in page)
-        end = earliest_in_page - 1
-        if earliest_in_page <= earliest_needed:
-            break
-
-        time.sleep(0.25)
-
-    print(f"[{symbol}] Backfill inserted (or deduped) {total} rows.")
-
-def fetch_kraken(symbol_std: str, limit: int = 300):
-    url = "https://api.kraken.com/0/public/OHLC"
-    pair = kraken_pair(symbol_std)
-    r = requests.get(url, params={"pair": pair, "interval": 60}, headers=HEADERS, timeout=30)
+def fetch_kraken(symbol: str, session) -> list[dict]:
+    r = session.get(
+        "https://api.kraken.com/0/public/OHLC",
+        params={"pair": kraken_pair(symbol), "interval": 60},
+        headers=HEADERS,
+        timeout=30,
+    )
     r.raise_for_status()
-    data = r.json()
-    arr = data["result"][pair]
-    if limit:
-        arr = arr[-min(limit, KRAKEN_MAX):]
-    rows = []
-    for k in arr:
-        t = int(k[0])
-        rows.append({
-            "openTime": t * 1000,
-            "closeTime": (t + STEP_SEC) * 1000,
-            "open": str(k[1]),
-            "high": str(k[2]),
-            "low":  str(k[3]),
-            "close": str(k[4]),
-            "volume": str(k[6]),
-        })
-    rows.sort(key=lambda p: p["openTime"])
-    return rows
+    return parse_kraken(r.json())[-RECENT_LIMIT:]
 
-def normalize_to_bronze_rows(symbol_std: str, payload_rows):
-    out = []
-    for p in payload_rows:
-        ts = datetime.fromtimestamp(p["openTime"]/1000, tz=timezone.utc)
-        out.append(("crypto", symbol_std, ts, json.dumps(p)))
-    return out
 
-def upsert_bronze(conn, rows):
+def fetch_recent(symbol: str, session) -> tuple[str, list[dict]]:
+    """Latest candles from Bitstamp, or from Kraken if Bitstamp fails or returns nothing."""
+    try:
+        rows = fetch_bitstamp(symbol, session, int(time.time()), RECENT_LIMIT)
+        if rows:
+            return "Bitstamp", rows
+        log.warning("[%s] Bitstamp returned no candles; falling back to Kraken", symbol)
+    except (HTTPError, requests.RequestException) as e:
+        log.warning("[%s] Bitstamp failed (%s); falling back to Kraken", symbol, e)
+    return "Kraken", fetch_kraken(symbol, session)
+
+
+def normalize_to_bronze_rows(symbol: str, rows: list[dict]) -> list[tuple]:
+    return [
+        ("crypto", symbol, datetime.fromtimestamp(p["openTime"] / 1000, tz=timezone.utc), json.dumps(p))
+        for p in rows
+    ]
+
+
+def upsert_bronze(conn, rows: list[tuple]) -> int:
     if not rows:
         return 0
-    sql = """
-        insert into bronze_ticks (source, symbol, ts, payload)
-        values (%s, %s, %s, %s)
-        on conflict (symbol, ts) do nothing
-    """
     with conn.cursor() as cur:
-        cur.executemany(sql, rows)
+        cur.executemany(
+            """
+            INSERT INTO public.bronze_ticks (source, symbol, ts, payload)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (symbol, ts) DO UPDATE
+              SET source = EXCLUDED.source, payload = EXCLUDED.payload, ingested_at = now()
+            """,
+            rows,
+        )
     conn.commit()
     return len(rows)
 
-def main():
+
+def backfill_bitstamp(symbol: str, days: int, conn, session) -> int:
+    """Page Bitstamp back `days` days. Skips on 404, retries transient errors, raises others."""
+    earliest = int(time.time()) - days * 86400
+    end, total, retries = int(time.time()), 0, 0
+    while True:
+        try:
+            page = fetch_bitstamp(symbol, session, end, BITSTAMP_MAX)
+        except HTTPError as e:
+            status = getattr(e.response, "status_code", None)
+            if status == 404:
+                log.warning("[%s] not listed on Bitstamp; skipping backfill", symbol)
+                return total
+            if status in RETRYABLE and retries < 5:
+                retries += 1
+                time.sleep(1.5 * retries)
+                continue
+            raise
+        retries = 0
+        if not page:
+            break
+        total += upsert_bronze(conn, normalize_to_bronze_rows(symbol, page))
+        oldest = page[0]["openTime"] // 1000
+        if oldest <= earliest:
+            break
+        end = oldest - 1
+        time.sleep(0.25)
+    return total
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    load_dotenv()
     symbols = get_symbols()
-    backfill_days = int(os.getenv("BACKFILL_DAYS", "0"))
-    print("Symbols:", symbols, "| BACKFILL_DAYS:", backfill_days)
-
+    backfill_days = int(os.getenv("BACKFILL_DAYS", "0") or 0)
+    session = requests.Session()
+    failed: list[str] = []
     with get_conn() as conn:
-        if backfill_days > 0:
-            for sym in symbols:
-                try:
-                    backfill_bitstamp(sym, backfill_days, conn)
-                except Exception as e:
-                    print(f"[{sym}] Unhandled backfill error: {e!r}. Skipping.")
-
         for sym in symbols:
             try:
-                page = fetch_bitstamp_page(bitstamp_pair(sym), end_ts=int(time.time()), limit=300)
-                if page is None:
-                    print(f"[{sym}] Bitstamp pair not found (404). Skipping this symbol.")
-                    continue
-                source = "Bitstamp"
-            except HTTPError as e:
-                status = getattr(e.response, "status_code", None)
-                if status == 404:
-                    print(f"[{sym}] Bitstamp pair not found (404). Skipping this symbol.")
-                    continue
-                print(f"[{sym}] Bitstamp HTTP {status}; falling back to Kraken…")
-                page = fetch_kraken(sym, limit=300)
-                source = "Kraken"
-            except Exception as e:
-                print(f"[{sym}] Bitstamp unexpected error ({e!r}); falling back to Kraken…")
-                page = fetch_kraken(sym, limit=300)
-                source = "Kraken"
+                if backfill_days > 0:
+                    n = backfill_bitstamp(sym, backfill_days, conn, session)
+                    log.info("[%s] backfilled %d rows", sym, n)
+                source, rows = fetch_recent(sym, session)
+                n = upsert_bronze(conn, normalize_to_bronze_rows(sym, rows))
+                log.info("[%s] %s: %d candles upserted", sym, source, n)
+            except Exception:
+                log.exception("[%s] failed", sym)
+                failed.append(sym)
+                conn.rollback()  # don't let one DB error abort every later symbol
+    if failed:
+        log.error("failed symbols: %s", ", ".join(failed))
+        sys.exit(1)
 
-            if not page:
-                print(f"[{sym}] No candles from {source}. Skipping.")
-                continue
-
-            print(f"[{sym}] {source} recent fetched {len(page)} candles.")
-            rows = normalize_to_bronze_rows(sym, page)
-            inserted = upsert_bronze(conn, rows)
-            print(f"[{sym}] inserted (or deduped) {inserted} rows.")
-
-    print("Ingest complete.")
 
 if __name__ == "__main__":
     main()

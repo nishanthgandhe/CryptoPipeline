@@ -172,7 +172,7 @@ export default function Page() {
                       <div className="space-y-3">
                         <div>
                           <span className="text-sm font-medium text-gray-500">Evaluation</span>
-                          <p className="text-sm text-gray-700">Not reliably evaluated. See Known limitations in the README.</p>
+                          <p className="text-sm text-gray-700">{data.latestInsight?.details ?? "—"}</p>
                         </div>
                         <div>
                           <span className="text-sm font-medium text-gray-500">Model run</span>
@@ -187,7 +187,7 @@ export default function Page() {
                         </div>
                         <div>
                           <span className="text-sm font-medium text-gray-500">Forecast method</span>
-                          <p className="text-sm text-gray-700">Recursive: each day feeds the next</p>
+                          <p className="text-sm text-gray-700">1-day evaluated; days 2–30 recursive (not evaluated)</p>
                         </div>
                       </div>
                     </>

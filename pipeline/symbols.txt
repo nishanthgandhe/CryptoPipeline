@@ -1,0 +1,26 @@
+# Symbols the pipeline ingests and forecasts (Bitstamp USD pairs).
+# Checked against Bitstamp on 2026-12-13; see docs/phase-0-findings.md.
+# Dropped: MATIC (renamed to POL), XMR/FIL/MKR/STX (not on Bitstamp),
+# ATOM/ETC/APT/SNX (Bitstamp pair illiquid, frozen prices).
+BTC-USD
+ETH-USD
+XRP-USD
+LTC-USD
+BCH-USD
+LINK-USD
+ADA-USD
+XLM-USD
+SOL-USD
+DOT-USD
+DOGE-USD
+AVAX-USD
+TRX-USD
+ALGO-USD
+ICP-USD
+NEAR-USD
+HBAR-USD
+UNI-USD
+AAVE-USD
+INJ-USD
+GRT-USD
+POL-USD

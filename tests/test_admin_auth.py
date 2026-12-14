@@ -71,3 +71,56 @@ def test_empty_admin_token_counts_as_not_configured(client, monkeypatch):
 def test_read_only_routes_stay_public(client, monkeypatch, route):
     monkeypatch.delenv("ADMIN_TOKEN", raising=False)
     assert client.get(route).status_code == 200
+
+
+def test_full_pipeline_runs_steps_in_order(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", TOKEN)
+    r = client.post("/refresh-data-sync", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 200
+    assert client.calls == main.PIPELINE_STEPS
+    assert main.PIPELINE_STEPS == ["migrate.py", "ingest.py", "generate_insight.py"]
+
+
+def test_background_refresh_runs_steps_in_order(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", TOKEN)
+    r = client.post("/refresh-data", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 200
+    assert client.calls == main.PIPELINE_STEPS
+
+
+def test_scripts_run_from_pipeline_directory():
+    import inspect
+    from pathlib import Path
+
+    src = inspect.getsource(main.run_python_script)
+    assert '"/app"' not in src
+    assert main.PIPELINE_DIR == Path(main.__file__).resolve().parent
+
+
+def test_forecast_still_runs_when_ingest_fails(monkeypatch):
+    calls = []
+
+    async def fake_run(script):
+        calls.append(script)
+        return "", "boom", (1 if script == "ingest.py" else 0)
+
+    monkeypatch.setattr(main, "run_python_script", fake_run)
+    main.pipeline_status["is_running"] = False
+    monkeypatch.setenv("ADMIN_TOKEN", TOKEN)
+    r = TestClient(main.app).post("/refresh-data-sync", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert calls == main.PIPELINE_STEPS
+    assert r.status_code == 500 and "ingest.py" in r.json()["detail"]
+
+
+def test_failed_migration_stops_the_pipeline(monkeypatch):
+    calls = []
+
+    async def fake_run(script):
+        calls.append(script)
+        return "", "boom", (1 if script == "migrate.py" else 0)
+
+    monkeypatch.setattr(main, "run_python_script", fake_run)
+    main.pipeline_status["is_running"] = False
+    monkeypatch.setenv("ADMIN_TOKEN", TOKEN)
+    r = TestClient(main.app).post("/refresh-data-sync", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert calls == ["migrate.py"] and r.status_code == 500
