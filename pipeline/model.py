@@ -7,7 +7,9 @@ code that produces the served forecasts.
 Model: XGBoost predicts the next-day log return, log(close[t+1] / close[t]), from
 scale-free features computed only from closes <= t. It is compared with the naive random
 walk (tomorrow = today) on the same holdout days, both forecasting one step ahead from the
-true close[t]. XGBoost is served only if it has the lower MAE (MASE < 1).
+true close[t]. XGBoost is served only if it has the lower MAE (MASE < 1), a one-sided
+Diebold-Mariano test says the difference is significant (p < 0.05), and the holdout has at
+least 60 days. Otherwise naive is served, with the reason recorded.
 """
 from __future__ import annotations
 
@@ -17,9 +19,12 @@ from datetime import date
 import numpy as np
 import pandas as pd
 import xgboost as xgb
+from scipy import stats
 
 MIN_ROWS = 200
 HORIZON_DAYS = 30
+MIN_SELECTION_HOLDOUT = 60
+DM_ALPHA = 0.05
 
 _LAGS = range(1, 15)
 _STAT_WINDOWS = (7, 14, 30)
@@ -46,8 +51,11 @@ class EvalResult:
     model_mae: float
     naive_mae: float
     mase: float
+    dm_stat: float
+    dm_pvalue: float
     dir_acc: float
     best_method: str
+    reason: str
     n_train: int
     holdout_len: int
     train_end: date
@@ -96,8 +104,45 @@ def holdout_len(n: int) -> int:
     return max(30, n // 10)
 
 
-def choose_method(mase: float) -> str:
-    return "xgboost" if mase < 1.0 else "naive"
+def dm_test(loss_model, loss_naive) -> tuple[float, float]:
+    """One-sided Diebold-Mariano test for one-step forecasts.
+
+    H0: both forecasts have equal expected loss. H1: the model's expected loss is lower.
+    d_t = loss_model_t - loss_naive_t. For horizon 1 the long-run variance of d is just its
+    variance (no autocovariance terms). The Harvey-Leybourne-Newbold correction scales the
+    statistic by sqrt((T - 1) / T) and compares it with a t distribution with T - 1 degrees
+    of freedom; for h = 1 that equals a one-sample t-test of mean(d) < 0.
+
+    Returns (statistic, p-value); negative statistics favour the model.
+    """
+    lm = np.asarray(loss_model, dtype=float)
+    ln = np.asarray(loss_naive, dtype=float)
+    if lm.shape != ln.shape or lm.ndim != 1 or len(lm) < 2:
+        raise ValueError("need two equal-length 1-D loss series with at least 2 points")
+    d = lm - ln
+    n = len(d)
+    mean = float(d.mean())
+    var = float(d.var())  # population variance, as in Diebold-Mariano (1995)
+    if var == 0.0:  # every day differs by the same amount: the sign decides
+        if mean == 0.0:
+            return 0.0, 1.0
+        return (-np.inf, 0.0) if mean < 0 else (np.inf, 1.0)
+    stat = mean / np.sqrt(var / n) * np.sqrt((n - 1) / n)
+    return float(stat), float(stats.t.cdf(stat, df=n - 1))
+
+
+def choose_method(mase: float, dm_pvalue: float, holdout: int) -> tuple[str, str]:
+    """Serve XGBoost only if it is more accurate, significantly so, on enough days.
+
+    Comparisons are written as `not x < y` so NaN falls through to naive.
+    """
+    if holdout < MIN_SELECTION_HOLDOUT:
+        return "naive", "insufficient holdout"
+    if not mase < 1.0:
+        return "naive", "naive as accurate or better"
+    if not dm_pvalue < DM_ALPHA:
+        return "naive", "not significant"
+    return "xgboost", "significantly beats naive"
 
 
 def make_model() -> xgb.XGBRegressor:
@@ -130,20 +175,28 @@ def evaluate_symbol(close: pd.Series) -> EvalResult:
     today = close.iloc[pos].to_numpy()
     actual = close.iloc[pos + 1].to_numpy()
 
-    model_mae = float(np.mean(np.abs(today * np.exp(pred) - actual)))
-    naive_mae = float(np.mean(np.abs(today - actual)))
+    model_err = np.abs(today * np.exp(pred) - actual)
+    naive_err = np.abs(today - actual)
+    model_mae = float(np.mean(model_err))
+    naive_mae = float(np.mean(naive_err))
     if naive_mae > 0:
         mase = model_mae / naive_mae
     else:  # flat holdout: naive is perfect, so the model can only tie or lose
         mase = 1.0 if model_mae == 0 else float("inf")
+
+    dm_stat, dm_pvalue = dm_test(model_err, naive_err)
+    best_method, reason = choose_method(mase, dm_pvalue, h)
 
     last_train_pos = close.index.get_loc(X.index[-h - 1])
     return EvalResult(
         model_mae=model_mae,
         naive_mae=naive_mae,
         mase=float(mase),
+        dm_stat=dm_stat,
+        dm_pvalue=dm_pvalue,
         dir_acc=float(np.mean(np.sign(pred) == np.sign(y.iloc[-h:].to_numpy()))),
-        best_method=choose_method(mase),
+        best_method=best_method,
+        reason=reason,
         n_train=len(y) - h,
         holdout_len=h,
         train_end=close.index[last_train_pos + 1].date(),

@@ -57,7 +57,8 @@ class FakeConn:
 
 
 RESULT = EvalResult(
-    model_mae=1234.5, naive_mae=1300.25, mase=0.9494, dir_acc=0.52, best_method="xgboost",
+    model_mae=1234.5, naive_mae=1300.25, mase=0.9494, dm_stat=-2.4, dm_pvalue=0.0091,
+    dir_acc=0.52, best_method="xgboost", reason="significantly beats naive",
     n_train=900, holdout_len=100, train_end=date(2026, 9, 1), last_date=date(2026, 12, 12),
 )
 
@@ -95,7 +96,8 @@ def test_write_results_columns_and_text():
     _, ins_params = conn.log[2]
     assert "BTC-USD: serving xgboost; next-day forecast 101,882.15" in ins_params
     assert (
-        "1-day holdout (100 days): XGBoost MAE 1,234.50, naive MAE 1,300.25, MASE 0.949"
+        "1-day holdout (100 days): XGBoost MAE 1,234.50, naive MAE 1,300.25, MASE 0.949, "
+        "DM p = 0.009. Serving xgboost: significantly beats naive."
         in ins_params
     )
 
