@@ -22,9 +22,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.11", cache: pip, cache-dependency-path: "pipeline/requirements*.txt" }
-      - run: pip install -r pipeline/requirements.txt -r pipeline/requirements-dev.txt
+        with: { python-version: "3.13", cache: pip, cache-dependency-path: pipeline/requirements.lock }
+      - run: pip install -r pipeline/requirements.lock
       - run: pytest -q
+      - name: Evaluation report reproduces from the snapshot
+        # The numbers must not depend on where they were generated; latest.md also records
+        # the platform, so compare only the per-symbol results.
+        run: |
+          make reproduce
+          git diff --exit-code reports/eval/2026-12-14/summary.csv
 
   dashboard:
     runs-on: ubuntu-latest
