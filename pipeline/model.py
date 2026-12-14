@@ -46,7 +46,7 @@ class InsufficientData(Exception):
     """Too few usable rows to evaluate a symbol."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class EvalResult:
     model_mae: float
     naive_mae: float
