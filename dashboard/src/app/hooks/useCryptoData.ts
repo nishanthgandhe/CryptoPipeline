@@ -7,9 +7,6 @@ export function useCryptoData(symbol: string) {
   const [symbols, setSymbols] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0); 
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const [lastRefreshTime, setLastRefreshTime] = useState<Date | null>(null);
   const [data, setData] = useState<{
     symbol: string;
     series: PriceRow[];
@@ -19,78 +16,39 @@ export function useCryptoData(symbol: string) {
     modelInfo: ModelInfo | null;
   } | null>(null);
 
-  const refresh = async () => {
-    setIsRefreshing(true);
-    setError(null);
-    
-    try {
-      console.log('Triggering data pipeline refresh...');
-      
-      const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || '';
-      const refreshUrl = apiBaseUrl ? `${apiBaseUrl}/refresh-data` : '/api/refresh-data';
-      
-      const response = await fetch(refreshUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
-      
-      const result = await response.json();
-      
-      if (!response.ok) {
-        throw new Error(result.message || 'Failed to refresh data');
-      }
-      
-      console.log('Pipeline completed successfully:', result);
-      
-      setLastRefreshTime(new Date());
-      
-      setRefreshKey(prev => prev + 1);
-      
-    } catch (error: unknown) {
-      console.error('Pipeline refresh failed:', error);
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-      setError(`Data refresh failed: ${errorMessage}`);
-    } finally {
-      setIsRefreshing(false);
-    }
-  };
-
   const getModelInfo = (method: string, symbol: string): ModelInfo => {
     switch (method) {
-      case 'xgboost':
+      case 'xgboost': {
+        // Feature lists mirror prepare_multivariate_data / prepare_price_only_data
+        // in pipeline/generate_insight.py. Only BTC-USD has volume/supply data.
         const isBTC = symbol === 'BTC-USD';
         return {
-          method: 'XGBoost Enhanced',
-          description: isBTC 
-            ? 'Advanced machine learning model using price, volume, and technical indicators for multi-dimensional analysis.'
-            : 'Enhanced machine learning model using price patterns, momentum indicators, and volatility analysis.',
+          method: 'XGBoost',
+          description: isBTC
+            ? 'Gradient-boosted trees on a 14-day window of price, trade volume and supply features (BTC only).'
+            : 'Gradient-boosted trees on a 14-day window of price-derived features.',
           features: isBTC
-            ? ['Price Action', 'Trade Volume', 'Total Supply', 'Momentum (3d, 7d)', 'Volatility', 'Moving Averages', 'Volume Trends']
-            : ['Price Action', 'Momentum (3d, 7d, 14d)', 'Moving Averages', 'Volatility Ratios', 'Price Positioning', 'Trend Signals'],
-          accuracy: 'Optimized for trend-following and dynamic predictions'
+            ? ['Close', 'Trade volume', 'Total supply', 'Daily % change', 'Momentum (3d, 7d)', '7d volatility', 'Price / 7d SMA', 'Volume % change']
+            : ['Close', '% change (1d, 2d)', 'Momentum (3d, 7d, 14d)', 'Price / SMA (5, 10, 20)', 'SMA5 / SMA20', 'Volatility (5d, 10d)', 'Volatility ratio (5d/10d)', '5d range position'],
         };
+      }
       case 'holtwinters':
         return {
           method: 'Holt-Winters',
-          description: 'Statistical time series model that captures trend and seasonal patterns in price movements.',
-          features: ['Historical Prices', 'Trend Analysis', 'Seasonal Patterns'],
-          accuracy: 'Good for stable markets with clear trends'
+          description: 'Exponential smoothing with additive trend and 7-day seasonality (trend-only if that fit fails), using fixed smoothing parameters.',
+          features: ['Close'],
         };
       case 'naive':
         return {
-          method: 'Naive Baseline',
-          description: 'Simple baseline model that uses the most recent price as the forecast for future periods.',
-          features: ['Last Known Price'],
-          accuracy: 'Conservative baseline approach'
+          method: 'Naive (last price)',
+          description: 'Repeats the last close in its input series for every horizon.',
+          features: ['Close'],
         };
       default:
         return {
           method: 'Unknown',
           description: 'Model information not available.',
           features: [],
-          accuracy: 'N/A'
         };
     }
   };
@@ -200,7 +158,7 @@ export function useCryptoData(symbol: string) {
     };
 
     fetchDataForSymbol();
-  }, [symbol, refreshKey]);
+  }, [symbol]);
 
-  return { data, loading, error, symbols, refresh, isRefreshing, lastRefreshTime };
+  return { data, loading, error, symbols };
 }

@@ -1,5 +1,10 @@
 # Phase 0 design: cleanup, honesty, and bringing production back
 
+> **Superseded (2026-12-13), not approved.** CryptoPipeline is being archived instead of
+> revived. Phase 0 was reduced to honesty-only changes. The audit notes from this doc were
+> moved to `docs/phase-0-findings.md`. This file is kept as a record of the option that was
+> considered.
+
 Date: 2026-12-13 · Branch: `phase-0-cleanup` · Brief: `CLAUDE.md` (Phase 0)
 
 ## Intent
