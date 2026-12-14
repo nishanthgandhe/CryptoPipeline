@@ -34,5 +34,5 @@ show an unauthenticated trigger as normal.
 
 - No one-click refresh from the UI. That's acceptable, since there is no live deployment.
 - A single shared token has no per-user audit trail. Good enough for one owner.
-- `/status` can show the last error string. That's acceptable for an offline service; the
-  new project should not expose it.
+- `/status` can show the last error string. That's acceptable for an offline service, but a live
+  deployment should not expose it.

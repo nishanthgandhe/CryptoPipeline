@@ -2,7 +2,6 @@
 
 > **Status: archived Summer 2025 project. The deployment is offline.**
 > The database, backend host and scheduled job are no longer running, so nothing here is live.
-> This project is being replaced by a new forecasting platform: **[link coming soon](#)**.
 
 CryptoPipeline pulled hourly crypto prices from Bitstamp into Postgres (Supabase), rolled them
 up to daily closes with SQL views, trained one model per symbol, and stored 1–30 day price
@@ -100,8 +99,7 @@ The workflows list 30 symbols. Some of them never produced data (see limitations
     `ingest_metrics.py` and `run_etl.py`.
 16. The only automated tests cover the admin-route auth (`tests/`). There is no CI.
 
-More detail, including notes for the replacement project, is in
-[`docs/phase-0-findings.md`](docs/phase-0-findings.md).
+More detail is in [`docs/phase-0-findings.md`](docs/phase-0-findings.md).
 
 ## Admin API auth
 
