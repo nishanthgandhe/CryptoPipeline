@@ -144,11 +144,16 @@ def test_generate_insight_writes_match_schema(conn):
     closes = gi.load_closes(conn, "BTC-USD")
     assert list(closes) == [100.0, 101.5]
 
-    res = EvalResult(1.0, 2.0, 0.5, 0.6, "xgboost", 100, 30, date(2026, 12, 1), date(2026, 12, 12))
+    res = EvalResult(
+        model_mae=1.0, naive_mae=2.0, mase=0.5, dm_stat=-3.0, dm_pvalue=0.002, dir_acc=0.6,
+        best_method="xgboost", reason="significantly beats naive", n_train=100, holdout_len=60,
+        train_end=date(2026, 12, 1), last_date=date(2026, 12, 12),
+    )
     gi.write_results(conn, "BTC-USD", res, {date(2026, 12, 13): 102.0, date(2026, 12, 14): 103.0})
     row = conn.execute("SELECT * FROM public.latest_forecast_insight").fetchone()
     assert row["forecast_for_day"] == date(2026, 12, 13) and row["forecast_close"] == 102.0
-    assert row["details"].startswith("1-day holdout (30 days)")
+    assert row["details"].startswith("1-day holdout (60 days)")
+    assert row["details"].endswith("DM p = 0.002. Serving xgboost: significantly beats naive.")
     assert len(conn.execute("SELECT * FROM public.latest_forecasts_all").fetchall()) == 2
 
 

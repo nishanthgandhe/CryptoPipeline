@@ -10,8 +10,10 @@ model.evaluate_symbol, the same function the daily pipeline uses to choose what 
 from __future__ import annotations
 
 import argparse
+import platform
 import sys
 import time
+from importlib.metadata import version
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -21,18 +23,19 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
 
-from generate_insight import fmt_price  # noqa: E402
+from generate_insight import fmt_price, fmt_pvalue  # noqa: E402
 from ingest import HEADERS, bitstamp_pair, parse_bitstamp  # noqa: E402
-from model import EvalResult, InsufficientData, evaluate_symbol  # noqa: E402
+from model import DM_ALPHA, MIN_SELECTION_HOLDOUT, EvalResult, InsufficientData, evaluate_symbol  # noqa: E402
 from symbols import get_symbols  # noqa: E402
 
 DAY = 86400
 DEFAULT_DAYS = 1095
 OUT_DIR = ROOT / "reports" / "eval"
 COLUMNS = [
-    "symbol", "model_mae", "naive_mae", "mase", "dir_acc", "best_method",
-    "n_train", "holdout_len", "train_end", "last_date", "note",
+    "symbol", "model_mae", "naive_mae", "mase", "dm_stat", "dm_pvalue", "dir_acc",
+    "best_method", "reason", "n_train", "holdout_len", "train_end", "last_date", "note",
 ]
+LIBRARIES = ("xgboost", "numpy", "pandas", "scikit-learn", "scipy")
 
 
 def fetch_daily(symbol: str, days: int = DEFAULT_DAYS, session=None, now: float | None = None) -> pd.Series:
@@ -90,7 +93,8 @@ def summarize(results: dict[str, EvalResult | str]) -> pd.DataFrame:
         else:
             rows.append({
                 "symbol": sym, "model_mae": res.model_mae, "naive_mae": res.naive_mae,
-                "mase": res.mase, "dir_acc": res.dir_acc, "best_method": res.best_method,
+                "mase": res.mase, "dm_stat": res.dm_stat, "dm_pvalue": res.dm_pvalue,
+                "dir_acc": res.dir_acc, "best_method": res.best_method, "reason": res.reason,
                 "n_train": res.n_train, "holdout_len": res.holdout_len,
                 "train_end": res.train_end.isoformat(), "last_date": res.last_date.isoformat(),
                 "note": "",
@@ -108,34 +112,68 @@ def evaluate_all(closes: dict[str, pd.Series]) -> pd.DataFrame:
     return summarize(results)
 
 
-def render_markdown(df: pd.DataFrame, run_date: date, source_note: str) -> str:
+def environment() -> dict[str, str]:
+    """Versions that can change the numbers. Results are only reproducible with these."""
+    env = {"Python": platform.python_version()}
+    env.update({lib: version(lib) for lib in LIBRARIES})
+    env["platform"] = f"{platform.system()} {platform.machine()}"
+    return env
+
+
+def render_markdown(df: pd.DataFrame, run_date: date, source_note: str, env: dict[str, str]) -> str:
     ev = df[df["best_method"].notna()]
-    beat = int((ev["mase"] < 1.0).sum())
+    n = len(ev)
+    significant = int((ev["dm_pvalue"] < DM_ALPHA).sum())
+    below_one = int((ev["mase"] < 1.0).sum())
+    served = int((ev["best_method"] == "xgboost").sum())
+    if significant == 0:
+        headline = (
+            f"**No symbol significantly beat naive**: none of the {n} evaluated symbols had a "
+            f"Diebold-Mariano p-value below {DM_ALPHA}."
+        )
+    else:
+        headline = (
+            f"**XGBoost significantly beat naive on {significant} of {n} evaluated symbols** "
+            f"(Diebold-Mariano p < {DM_ALPHA})."
+        )
+    versions = ", ".join(f"{k} {v}" for k, v in env.items() if k != "platform")
+    if "platform" in env:
+        versions += f" ({env['platform']})"
     lines = [
         "# 1-day forecast evaluation",
         "",
         f"Generated {run_date.isoformat()} by `scripts/evaluate.py` from {source_note}.",
         "",
+        f"Environment: {versions}, installed from `pipeline/requirements.lock`. Re-running from "
+        "the snapshot reproduces this report only in this environment, platform included: "
+        "other library versions, or the same versions on another platform, change the numbers.",
+        "",
         "For each symbol, XGBoost predicts the next-day log return from features of past closes "
         "only. It is scored against the naive forecast (tomorrow's close = today's close) on "
         "the same holdout days (the last 10% of rows, at least 30), both forecasting one day "
         "ahead from the true previous close. MASE = XGBoost MAE / naive MAE; below 1.0 means "
-        "XGBoost was more accurate. The pipeline serves XGBoost only when MASE < 1.0.",
+        "XGBoost was more accurate on these days. DM p is the one-sided Diebold-Mariano p-value "
+        "(absolute price error, horizon 1, Harvey-Leybourne-Newbold correction) for "
+        "\"XGBoost has lower expected error than naive\".",
         "",
-        f"**XGBoost beat naive on {beat} of {len(ev)} evaluated symbols.** "
-        f"Median MASE: {ev['mase'].median():.3f}.",
+        f"The pipeline serves XGBoost only if MASE < 1.0, DM p < {DM_ALPHA} and the holdout has "
+        f"at least {MIN_SELECTION_HOLDOUT} days. Otherwise it serves naive, with the reason "
+        "below.",
         "",
-        "| Symbol | XGBoost MAE | Naive MAE | MASE | Direction correct | Served | Holdout days | Train end |",
-        "|---|---:|---:|---:|---:|---|---:|---|",
+        f"{headline} MASE was below 1.0 for {below_one} of them, and XGBoost is served for "
+        f"{served}. Median MASE: {ev['mase'].median():.3f}.",
+        "",
+        "| Symbol | XGBoost MAE | Naive MAE | MASE | DM p | Direction correct | Served | Reason | Holdout days | Train end |",
+        "|---|---:|---:|---:|---:|---:|---|---|---:|---|",
     ]
     for _, r in df.iterrows():
         if pd.isna(r["best_method"]):
-            lines.append(f"| {r['symbol']} | — | — | — | — | — | — | {r['note']} |")
+            lines.append(f"| {r['symbol']} | — | — | — | — | — | — | {r['note']} | — | — |")
             continue
         lines.append(
             f"| {r['symbol']} | {fmt_price(r['model_mae'])} | {fmt_price(r['naive_mae'])} | "
-            f"{r['mase']:.3f} | {r['dir_acc']:.1%} | {r['best_method']} | "
-            f"{int(r['holdout_len'])} | {r['train_end']} |"
+            f"{r['mase']:.3f} | {fmt_pvalue(r['dm_pvalue'])} | {r['dir_acc']:.1%} | "
+            f"{r['best_method']} | {r['reason']} | {int(r['holdout_len'])} | {r['train_end']} |"
         )
     lines += [
         "",
@@ -171,7 +209,7 @@ def main(argv: list[str] | None = None) -> None:
     source = (
         f"Bitstamp daily candles (`{snapshot.relative_to(ROOT)}`, up to {args.days} days per symbol)"
     )
-    (OUT_DIR / "latest.md").write_text(render_markdown(df, run_date, source))
+    (OUT_DIR / "latest.md").write_text(render_markdown(df, run_date, source, environment()))
     print(f"wrote {snapshot.parent / 'summary.csv'} and {OUT_DIR / 'latest.md'}")
 
 

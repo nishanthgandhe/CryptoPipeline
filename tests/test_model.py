@@ -4,6 +4,7 @@ from datetime import timedelta
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 import model
 from model import (
@@ -15,6 +16,7 @@ from model import (
     build_target,
     choose_method,
     clean_closes,
+    dm_test,
     evaluate_symbol,
     fit_final,
     forecast,
@@ -76,10 +78,65 @@ def test_train_and_holdout_targets_do_not_overlap():
     assert result.n_train == len(y) - h
 
 
-def test_choose_method():
-    assert choose_method(0.999) == "xgboost"
-    assert choose_method(1.0) == "naive"
-    assert choose_method(1.2) == "naive"
+def test_choose_method_requires_significance_and_enough_holdout():
+    # (MASE, DM p-value, holdout days) -> (served, reason)
+    assert choose_method(0.90, 0.01, 60) == ("xgboost", "significantly beats naive")
+    assert choose_method(0.90, 0.01, 59) == ("naive", "insufficient holdout")
+    assert choose_method(0.90, 0.05, 100) == ("naive", "not significant")
+    assert choose_method(0.99, 0.30, 100) == ("naive", "not significant")
+    assert choose_method(1.00, 0.50, 100) == ("naive", "naive as accurate or better")
+    assert choose_method(1.20, 0.99, 100) == ("naive", "naive as accurate or better")
+    # MASE < 1 alone is no longer enough (TRX in the 2026-12-14 report: 30 holdout days).
+    assert choose_method(0.987, 0.40, 30)[0] == "naive"
+
+
+def test_choose_method_handles_nan_and_inf():
+    assert choose_method(float("nan"), float("nan"), 100)[0] == "naive"
+    assert choose_method(float("inf"), 1.0, 100)[0] == "naive"
+
+
+def test_dm_test_matches_one_sample_t_test():
+    # With h = 1 and the Harvey-Leybourne-Newbold correction, DM equals a one-sample
+    # t-test on the loss differentials; check against scipy's independent implementation.
+    rng = np.random.default_rng(3)
+    loss_model = np.abs(rng.normal(0, 1.0, 80))
+    loss_naive = np.abs(rng.normal(0, 1.1, 80))
+    stat, p = dm_test(loss_model, loss_naive)
+    ref = stats.ttest_1samp(loss_model - loss_naive, 0.0, alternative="less")
+    assert stat == pytest.approx(ref.statistic)
+    assert p == pytest.approx(ref.pvalue)
+
+
+def test_dm_test_hand_computed():
+    # d = [-1, -2, -3, -2]: mean -2, population variance 0.5, T = 4.
+    # DM = -2 / sqrt(0.5 / 4); HLN factor sqrt((T - 1) / T); t with 3 df.
+    stat, p = dm_test([1, 1, 1, 1], [2, 3, 4, 3])
+    expected = -2 / np.sqrt(0.5 / 4) * np.sqrt(3 / 4)
+    assert stat == pytest.approx(expected)
+    assert p == pytest.approx(stats.t.cdf(expected, df=3))
+
+
+def test_dm_test_direction_and_symmetry():
+    rng = np.random.default_rng(4)
+    a = np.abs(rng.normal(0, 1.0, 200))
+    b = a + np.abs(rng.normal(0.5, 0.1, 200))  # b is clearly worse
+    _, p_better = dm_test(a, b)
+    _, p_worse = dm_test(b, a)
+    assert p_better < 0.001
+    assert p_worse > 0.999
+    assert p_better + p_worse == pytest.approx(1.0)
+
+
+def test_dm_test_degenerate_cases():
+    assert dm_test([1, 2, 3], [1, 2, 3]) == (0.0, 1.0)  # identical losses
+    stat, p = dm_test([1, 1, 1], [2, 2, 2])  # constant improvement, zero variance
+    assert stat == -np.inf and p == 0.0
+    stat, p = dm_test([2, 2, 2], [1, 1, 1])
+    assert stat == np.inf and p == 1.0
+    with pytest.raises(ValueError):
+        dm_test([1.0], [2.0])
+    with pytest.raises(ValueError):
+        dm_test([1.0, 2.0], [1.0])
 
 
 def test_naive_mae_is_one_step_random_walk():
@@ -90,9 +147,25 @@ def test_naive_mae_is_one_step_random_walk():
     result = evaluate_symbol(c)
     assert result.naive_mae == pytest.approx(np.mean(errs))
     assert result.mase == pytest.approx(result.model_mae / result.naive_mae)
-    assert result.best_method == choose_method(result.mase)
+    assert (result.best_method, result.reason) == choose_method(
+        result.mase, result.dm_pvalue, result.holdout_len
+    )
     assert 0.0 <= result.dir_acc <= 1.0
     assert result.last_date == c.index[-1].date()
+
+
+def test_dm_pvalue_uses_holdout_absolute_price_errors():
+    c = random_walk(400)
+    X, y = make_dataset(c)
+    h = holdout_len(len(y))
+    pred = model.make_model().fit(X.iloc[:-h], y.iloc[:-h]).predict(X.iloc[-h:])
+    today = np.array([c.loc[d] for d in y.index[-h:]])
+    actual = np.array([c.iloc[c.index.get_loc(d) + 1] for d in y.index[-h:]])
+    stat, p = dm_test(np.abs(today * np.exp(pred) - actual), np.abs(today - actual))
+    result = evaluate_symbol(c)
+    assert result.dm_stat == pytest.approx(stat)
+    assert result.dm_pvalue == pytest.approx(p)
+    assert 0.0 <= result.dm_pvalue <= 1.0
 
 
 def test_insufficient_data_raises():

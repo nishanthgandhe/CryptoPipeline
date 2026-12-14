@@ -1,7 +1,8 @@
 """Evaluate, select and forecast each symbol, then store the results.
 
 For each symbol: load daily closes from `price_daily`, evaluate XGBoost against the naive
-baseline on a 1-day holdout (pipeline/model.py), serve XGBoost only if it beats naive,
+baseline on a 1-day holdout (pipeline/model.py), serve XGBoost only if it significantly
+beats naive (MASE < 1, Diebold-Mariano p < 0.05, at least 60 holdout days),
 forecast 30 days and write the run, forecasts and insight in one transaction.
 
 A symbol with too little data is skipped with a warning. Any other error is logged, the
@@ -66,6 +67,10 @@ def fmt_price(x: float) -> str:
     return f"{x:,.2f}" if abs(x) >= 1 else f"{x:.4g}"
 
 
+def fmt_pvalue(p: float) -> str:
+    return "<0.001" if p < 0.001 else f"{p:.3f}"
+
+
 def write_results(conn, symbol: str, result: EvalResult, forecasts: dict[date, float]) -> uuid.UUID:
     """Write the run, its forecasts and the insight atomically. DB errors propagate."""
     run_id = uuid.uuid4()
@@ -73,7 +78,8 @@ def write_results(conn, symbol: str, result: EvalResult, forecasts: dict[date, f
     headline = f"{symbol}: serving {result.best_method}; next-day forecast {fmt_price(forecasts[first_day])}"
     details = (
         f"1-day holdout ({result.holdout_len} days): XGBoost MAE {fmt_price(result.model_mae)}, "
-        f"naive MAE {fmt_price(result.naive_mae)}, MASE {result.mase:.3f}"
+        f"naive MAE {fmt_price(result.naive_mae)}, MASE {result.mase:.3f}, "
+        f"DM p = {fmt_pvalue(result.dm_pvalue)}. Serving {result.best_method}: {result.reason}."
     )
     with conn.transaction(), conn.cursor() as cur:
         cur.execute(
@@ -132,8 +138,9 @@ def run(conn, symbols: list[str], today: date | None = None) -> list[str]:
                 fc = forecast(close, "naive")
             write_results(conn, symbol, result, fc)
             log.info(
-                "[%s] serving %s (MASE %.3f, holdout %d days)",
-                symbol, result.best_method, result.mase, result.holdout_len,
+                "[%s] serving %s: %s (MASE %.3f, DM p %.3f, holdout %d days)",
+                symbol, result.best_method, result.reason, result.mase, result.dm_pvalue,
+                result.holdout_len,
             )
         except Exception:
             log.exception("[%s] failed", symbol)

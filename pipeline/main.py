@@ -10,7 +10,7 @@ import sys
 import asyncio
 import secrets
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 import logging
 
@@ -73,7 +73,7 @@ async def root():
     return {
         "message": "CryptoPipeline API is running",
         "status": "healthy",
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "version": "1.0.0"
     }
 
@@ -133,7 +133,7 @@ async def run_pipeline_background():
         logger.info("Starting data pipeline...")
         await run_steps()
         pipeline_status["progress"] = "Pipeline completed successfully"
-        pipeline_status["last_run"] = datetime.utcnow().isoformat()
+        pipeline_status["last_run"] = datetime.now(timezone.utc).isoformat()
         pipeline_status["last_error"] = None
         
     except Exception as e:
@@ -158,7 +158,7 @@ async def refresh_data(background_tasks: BackgroundTasks):
     return PipelineResponse(
         success=True,
         message="Data pipeline started successfully",
-        timestamp=datetime.utcnow().isoformat(),
+        timestamp=datetime.now(timezone.utc).isoformat(),
         details={
             "estimated_duration": "10-15 minutes",
             "steps": PIPELINE_STEPS,
@@ -180,13 +180,13 @@ async def refresh_data_sync():
         logger.info("Starting synchronous data pipeline...")
         outputs = await run_steps()
         pipeline_status["progress"] = "Pipeline completed successfully"
-        pipeline_status["last_run"] = datetime.utcnow().isoformat()
+        pipeline_status["last_run"] = datetime.now(timezone.utc).isoformat()
         pipeline_status["last_error"] = None
         
         return PipelineResponse(
             success=True,
             message="Data pipeline completed successfully",
-            timestamp=datetime.utcnow().isoformat(),
+            timestamp=datetime.now(timezone.utc).isoformat(),
             details={
                 "steps_completed": PIPELINE_STEPS,
                 "outputs": outputs,
@@ -228,7 +228,7 @@ async def ingest_only():
         return PipelineResponse(
             success=True,
             message="Data ingestion completed successfully",
-            timestamp=datetime.utcnow().isoformat(),
+            timestamp=datetime.now(timezone.utc).isoformat(),
             details={"stdout": stdout[-1000:], "stderr": stderr[-500:] if stderr else None}
         )
         
@@ -260,7 +260,7 @@ async def generate_forecasts():
         return PipelineResponse(
             success=True,
             message="Forecast generation completed successfully",
-            timestamp=datetime.utcnow().isoformat(),
+            timestamp=datetime.now(timezone.utc).isoformat(),
             details={"stdout": stdout[-1000:], "stderr": stderr[-500:] if stderr else None}
         )
         
@@ -279,7 +279,7 @@ async def health_check():
         
         return {
             "status": "healthy",
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "dependencies": {
                 "psycopg": "available",
                 "pandas": "available", 
