@@ -145,8 +145,8 @@ def render_markdown(df: pd.DataFrame, run_date: date, source_note: str, env: dic
         f"Generated {run_date.isoformat()} by `scripts/evaluate.py` from {source_note}.",
         "",
         f"Environment: {versions}, installed from `pipeline/requirements.lock`. Re-running from "
-        "the snapshot reproduces this report only with these versions; other xgboost or "
-        "Python versions can change the numbers.",
+        "the snapshot reproduces this report only in this environment, platform included: "
+        "other library versions, or the same versions on another platform, change the numbers.",
         "",
         "For each symbol, XGBoost predicts the next-day log return from features of past closes "
         "only. It is scored against the naive forecast (tomorrow's close = today's close) on "

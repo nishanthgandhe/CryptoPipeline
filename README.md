@@ -71,13 +71,13 @@ fetched on 2026-12-14. The full per-symbol table is in
 [`reports/eval/latest.md`](reports/eval/latest.md), and the data snapshot is in
 `reports/eval/2026-12-14/`.
 
-- **No symbol significantly beat naive.** The smallest one-sided DM p-value was 0.548
-  (XLM), far from 0.05.
-- MASE was below 1.0 for 0 of 22 symbols. Median MASE: **1.051**, meaning XGBoost's 1-day
-  error was about 5% higher than naive's.
-- The closest were XLM 1.006, TRX 1.012 and ADA 1.020. TRX (30 holdout days) and POL (45)
-  have too short a holdout to be served under any MASE.
-- The worst was ETH at 1.188.
+- **No symbol significantly beat naive.** The smallest one-sided DM p-value was 0.419, for
+  TRX, which also had only 30 holdout days. Among symbols with enough holdout, the smallest
+  was 0.702 (GRT).
+- MASE was below 1.0 for 1 of 22 symbols: TRX at 0.987. That is the case the rule is for: a
+  1% edge on 30 days, not significant, so naive is served. POL (45 days) is also too short.
+- Median MASE: **1.054**, meaning XGBoost's 1-day error was about 5% higher than naive's.
+  The next closest were LINK and AAVE (1.024) and XLM (1.025); the worst was ETH at 1.196.
 
 This is consistent with daily crypto prices behaving close to a random walk: price history
 alone wasn't enough to beat "tomorrow = today". The pipeline's job is to show that honestly
@@ -85,11 +85,12 @@ rather than serve a model that loses. The original 2025 version did the opposite
 accepted XGBoost when it was up to 40% worse than naive.
 
 **Reproducibility.** Re-running from the snapshot (`make reproduce`) gives byte-identical
-output **only in the pinned environment**: Python 3.13 with the exact versions in
-`pipeline/requirements.lock` (xgboost 3.4.1, numpy 2.5.5, pandas 3.1.2; the report lists
-them all). Other versions change the numbers: the previous version of this report, made
-with xgboost 3.0.4, had slightly different MASEs for every symbol. CI regenerates
-`summary.csv` on Linux and fails if it differs from the committed file.
+output **only in the pinned environment**: `pipeline/requirements.lock` (xgboost 3.4.1,
+numpy 2.5.5, pandas 3.1.2; the report lists them all) on Python 3.13.18, **on Linux x86_64**.
+The committed report was generated on the CI runner, and CI regenerates it on every PR and
+fails if a byte changes. The platform matters: on macOS arm64 the same versions give a
+different MASE for every symbol, enough to move TRX above 1.0. So does the library
+version: the previous report, made with xgboost 3.0.4, also differed for every symbol.
 
 ## Limitations
 
@@ -105,11 +106,11 @@ with xgboost 3.0.4, had slightly different MASEs for every symbol. CI regenerate
 ## Running it
 
 ```bash
-python3.13 -m venv venv && source venv/bin/activate
+python3.13 -m venv venv     # CI uses 3.13.18 && source venv/bin/activate
 pip install -r pipeline/requirements.lock   # exact pinned versions, incl. test tools
 
 make test       # pytest; set DATABASE_URL to a Postgres superuser URL to include the DB tests
-make reproduce  # re-run the evaluation offline from the committed snapshot
+make reproduce  # re-run the evaluation offline (byte-identical only on Linux x86_64)
 make eval       # fetch fresh Bitstamp history and write a new reports/eval/<date>/
 make lock       # re-pin dependencies (needs uv); then re-run make reproduce and commit
 

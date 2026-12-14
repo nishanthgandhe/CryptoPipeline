@@ -7,7 +7,7 @@ Date: 2026-12-13 · Updated: 2026-12-14 (DM test, minimum holdout) · Status: ac
 The 2025 model predicted price levels with min-max scaled features, compared one-step
 XGBoost with a fixed-price naive baseline, and served XGBoost at up to 1.35–1.40× naive's
 MAE. The first fix (MASE < 1.0 on one holdout) still flipped on noise: TRX had 30 holdout
-days, and a library upgrade moved its MASE from above 1.0 to below it.
+days, and changing the library versions or platform moved its MASE across 1.0.
 
 ## Options considered
 
@@ -35,5 +35,6 @@ days, and a library upgrade moved its MASE from above 1.0 to below it.
 
 - Errors in price terms are heteroskedastic, and ~100 days gives the test little power: a
   real but small edge would be rejected. That bias towards naive is intended.
-- On 2026-12-14 data no symbol came close (smallest p 0.548, `reports/eval/latest.md`).
+- On 2026-12-14 data no symbol was significant (`reports/eval/latest.md`). TRX had MASE
+  0.987 but p 0.419 on 30 days, so it is served naive; the old rule would have served it.
 - Days 2–30 are still recursive and unevaluated.

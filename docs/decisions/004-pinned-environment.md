@@ -22,7 +22,8 @@ report is only meaningful if the environment that produced it can be rebuilt.
   `make lock` compiles both into `pipeline/requirements.lock` for **Python 3.13**.
 - CI and the scheduled job install only from the lock, on Python 3.13.
 - `reports/eval/latest.md` records Python, xgboost, numpy, pandas, scikit-learn, scipy and the
-  platform. CI regenerates `summary.csv` from the snapshot and fails if it changes.
+  platform. The reference platform is the CI runner (ubuntu-latest, x86_64, Python 3.13.18):
+  the committed report is generated there, and CI fails if regenerating it changes a byte.
 
 ## Tradeoffs
 
@@ -30,4 +31,7 @@ report is only meaningful if the environment that produced it can be rebuilt.
   on 3.11, 3.4.1 on 3.12+), which would defeat the pin.
 - Dev tools (pytest, httpx) are in the same lock as runtime deps: one file, slightly larger
   installs.
+- The lock is not enough on its own: the same versions on macOS arm64 give different
+  numbers (floating-point results differ between platforms). Local runs on a Mac can't reproduce
+  the report; CI can.
 - No hashes: exact versions, but not supply-chain verified.
