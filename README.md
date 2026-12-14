@@ -76,43 +76,6 @@ alone wasn't enough to beat "tomorrow = today". The pipeline's job is to show th
 rather than serve a model that loses. The original 2025 version did the opposite: it
 accepted XGBoost when it was up to 40% worse than naive.
 
-## Fixed after the 2026 audit
-
-The original code had problems that are now fixed. The audit notes are in
-[`docs/phase-0-findings.md`](docs/phase-0-findings.md).
-
-- XGBoost was accepted when it was up to 35–40% *worse* than naive. Now it must strictly win
-  (MASE < 1).
-- XGBoost and naive were compared unfairly (one-step forecasts against a fixed old price).
-  Both are now one-step forecasts from the true previous close.
-- An off-by-one compared predictions with the next day's price. The new target alignment is
-  covered by tests.
-- The scaler was fit on the holdout data (leakage). There is no scaler now, and a test checks
-  that features use no future data.
-- The model predicted price levels, so it couldn't go above the training range. It now
-  predicts returns.
-- The Holt-Winters fallback forecast from a stale point and had an unreachable branch. It
-  was removed.
-- Static BTC volume and supply files ended in August 2025 and went stale without any error.
-  They were removed.
-- Five listed symbols were never ingested, and four had frozen prices. The list is now 22
-  checked symbols, and a Bitstamp 404 falls back to Kraken.
-- The Kraken fallback looked up the wrong pair name (`XBTUSD` instead of `XXBTZUSD`). Fixed
-  and tested with recorded responses.
-- Errors were printed and swallowed. Scripts now exit 1 when a symbol fails, and DB writes
-  are transactional.
-- The table definitions weren't in the repo, and the views were rebuilt on every run. Both
-  are now versioned migrations ([ADR 002](docs/decisions/002-sql-migrations.md)).
-- An hourly job produced daily forecasts. The schedule is now daily.
-- The API assumed Railway's working directory and skipped steps. It now runs the same steps
-  as the cron.
-- There were no tests or CI. pytest now covers the model, ingest, the database setup (on real
-  Postgres) and the API, and CI runs it along with the dashboard lint and build.
-- Dashboard text made claims the code didn't back up, and the refresh button had no auth.
-  Both were removed ([ADR 001](docs/decisions/001-remove-dashboard-refresh.md)).
-
-Model choices are recorded in [ADR 003](docs/decisions/003-return-model-and-selection-rule.md).
-
 ## Limitations
 
 - **Only the 1-day forecast is evaluated.** Days 2–30 are recursive and have not been
