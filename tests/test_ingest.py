@@ -52,7 +52,7 @@ def test_parse_bitstamp_fixture():
 def test_parse_kraken_uses_returned_key():
     assert "XBTUSD" not in KRAKEN["result"] and "XXBTZUSD" in KRAKEN["result"]
     rows = ingest.parse_kraken(KRAKEN)
-    assert len(rows) == 3
+    assert len(rows) == 2  # the still-open candle (after result["last"]) is dropped
     raw = KRAKEN["result"]["XXBTZUSD"][0]
     assert set(rows[0]) == ROW_KEYS
     assert rows[0]["openTime"] == raw[0] * 1000
@@ -73,7 +73,7 @@ def test_bitstamp_ok_uses_bitstamp():
 def test_404_falls_back_to_kraken():
     s = FakeSession(bitstamp_status=404, bitstamp_payload=None)
     source, rows = ingest.fetch_recent("BTC-USD", s)
-    assert source == "Kraken" and len(rows) == 3
+    assert source == "Kraken" and len(rows) == 2
     assert any("kraken" in u for u in s.urls)
 
 
@@ -85,10 +85,13 @@ def test_5xx_falls_back_to_kraken():
 def test_main_exits_nonzero_when_a_symbol_fails(monkeypatch):
     class Ctx:
         def __enter__(self):
-            return object()
+            return self
 
         def __exit__(self, *a):
             return False
+
+        def rollback(self):
+            pass
 
     def fake_fetch(sym, session):
         if sym == "BAD-USD":
@@ -116,3 +119,48 @@ def test_kraken_pair_names():
 def test_backfill_404_skips_without_failing():
     s = FakeSession(bitstamp_status=404, bitstamp_payload=None)
     assert ingest.backfill_bitstamp("XMR-USD", 30, conn=None, session=s) == 0
+
+
+def test_parse_kraken_drops_open_candle():
+    last = KRAKEN["result"]["last"]
+    open_ts = KRAKEN["result"]["XXBTZUSD"][-1][0]
+    assert open_ts > last  # fixture really contains the in-progress candle
+    rows = ingest.parse_kraken(KRAKEN)
+    assert all(r["openTime"] // 1000 <= last for r in rows)
+
+
+def test_empty_bitstamp_page_falls_back_to_kraken():
+    s = FakeSession(bitstamp_payload={"data": {"pair": "BTC/USD", "ohlc": []}})
+    source, rows = ingest.fetch_recent("BTC-USD", s)
+    assert source == "Kraken" and rows
+
+
+def test_main_rolls_back_after_a_db_error(monkeypatch):
+    class Conn:
+        rollbacks = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def rollback(self):
+            Conn.rollbacks += 1
+
+    calls = []
+
+    def flaky_upsert(conn, rows):
+        calls.append(rows[0][1])
+        if len(calls) == 1:
+            raise RuntimeError("db error")
+        return len(rows)
+
+    monkeypatch.delenv("BACKFILL_DAYS", raising=False)
+    monkeypatch.setattr(ingest, "get_conn", lambda: Conn())
+    monkeypatch.setattr(ingest, "get_symbols", lambda: ["AAA-USD", "BBB-USD"])
+    monkeypatch.setattr(ingest, "fetch_recent", lambda sym, s: ("Bitstamp", ingest.parse_bitstamp(BITSTAMP)))
+    monkeypatch.setattr(ingest, "upsert_bronze", flaky_upsert)
+    with pytest.raises(SystemExit):
+        ingest.main()
+    assert Conn.rollbacks == 1 and calls == ["AAA-USD", "BBB-USD"]

@@ -103,15 +103,26 @@ async def run_python_script(script_name: str) -> tuple[str, str, int]:
         return "", str(e), 1
 
 async def run_steps() -> dict[str, str]:
-    """Run PIPELINE_STEPS in order; stop at the first failure. Returns each step's stdout tail."""
+    """Run PIPELINE_STEPS in order and return each step's stdout tail.
+
+    A failed migration stops the run (the schema may be wrong). Otherwise every step runs
+    even if an earlier one failed, so one failing symbol in ingest doesn't block forecasts
+    for the rest; the run still raises at the end. Same policy as the workflow.
+    """
     outputs: dict[str, str] = {}
+    errors: list[str] = []
     for step in PIPELINE_STEPS:
         pipeline_status["progress"] = f"Running {step}..."
         stdout, stderr, returncode = await run_python_script(step)
-        if returncode != 0:
-            raise Exception(f"{step} failed: {stderr[-500:]}")
         outputs[step] = stdout[-500:] if stdout else "No output"
-        logger.info("%s completed", step)
+        if returncode != 0:
+            errors.append(f"{step} failed: {stderr[-500:]}")
+            if step == "migrate.py":
+                break
+        else:
+            logger.info("%s completed", step)
+    if errors:
+        raise Exception("; ".join(errors))
     return outputs
 
 

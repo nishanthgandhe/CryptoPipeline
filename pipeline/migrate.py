@@ -25,6 +25,15 @@ def apply_migrations(conn: psycopg.Connection, directory: Path = MIGRATIONS_DIR)
         " filename text PRIMARY KEY,"
         " applied_at timestamptz NOT NULL DEFAULT now())"
     )
+    # Keep the bookkeeping table away from Supabase's public API roles.
+    conn.execute("ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY")
+    conn.execute(
+        "DO $$ DECLARE r text; BEGIN "
+        "FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP "
+        "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN "
+        "EXECUTE format('REVOKE ALL ON schema_migrations FROM %I', r); END IF; "
+        "END LOOP; END $$"
+    )
     done = {row[0] for row in conn.execute("SELECT filename FROM schema_migrations")}
     applied: list[str] = []
     for path in sorted(Path(directory).glob("*.sql")):

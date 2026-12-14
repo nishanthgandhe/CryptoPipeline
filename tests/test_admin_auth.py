@@ -95,3 +95,32 @@ def test_scripts_run_from_pipeline_directory():
     src = inspect.getsource(main.run_python_script)
     assert '"/app"' not in src
     assert main.PIPELINE_DIR == Path(main.__file__).resolve().parent
+
+
+def test_forecast_still_runs_when_ingest_fails(monkeypatch):
+    calls = []
+
+    async def fake_run(script):
+        calls.append(script)
+        return "", "boom", (1 if script == "ingest.py" else 0)
+
+    monkeypatch.setattr(main, "run_python_script", fake_run)
+    main.pipeline_status["is_running"] = False
+    monkeypatch.setenv("ADMIN_TOKEN", TOKEN)
+    r = TestClient(main.app).post("/refresh-data-sync", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert calls == main.PIPELINE_STEPS
+    assert r.status_code == 500 and "ingest.py" in r.json()["detail"]
+
+
+def test_failed_migration_stops_the_pipeline(monkeypatch):
+    calls = []
+
+    async def fake_run(script):
+        calls.append(script)
+        return "", "boom", (1 if script == "migrate.py" else 0)
+
+    monkeypatch.setattr(main, "run_python_script", fake_run)
+    main.pipeline_status["is_running"] = False
+    monkeypatch.setenv("ADMIN_TOKEN", TOKEN)
+    r = TestClient(main.app).post("/refresh-data-sync", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert calls == ["migrate.py"] and r.status_code == 500

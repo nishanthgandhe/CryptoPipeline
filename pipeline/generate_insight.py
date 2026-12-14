@@ -13,7 +13,7 @@ import logging
 import os
 import sys
 import uuid
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 import psycopg
@@ -42,10 +42,13 @@ def get_conn() -> psycopg.Connection:
 
 
 def load_closes(conn, symbol: str) -> pd.Series:
-    """Daily closes, limited to the last TRAIN_WINDOW_DAYS (default 1095; 0 = all)."""
+    """Completed daily closes (today's unfinished UTC day excluded), limited to the last
+    TRAIN_WINDOW_DAYS (default 1095; 0 = all)."""
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT ds, close FROM public.price_daily WHERE symbol = %s ORDER BY ds", (symbol,)
+            "SELECT ds, close FROM public.price_daily"
+            " WHERE symbol = %s AND ds < (now() AT TIME ZONE 'utc')::date ORDER BY ds",
+            (symbol,),
         )
         rows = cur.fetchall()
     if not rows:
@@ -103,12 +106,21 @@ def write_results(conn, symbol: str, result: EvalResult, forecasts: dict[date, f
     return run_id
 
 
-def run(conn, symbols: list[str]) -> list[str]:
-    """Process every symbol; return the ones that failed."""
+def run(conn, symbols: list[str], today: date | None = None) -> list[str]:
+    """Process every symbol; return the ones that failed.
+
+    A symbol whose latest close is older than yesterday (UTC) is stale: forecasting from it
+    would label past dates as "next day", so it counts as a failure and nothing is written.
+    """
+    today = today or datetime.now(timezone.utc).date()
     failed: list[str] = []
     for symbol in symbols:
         try:
             close = load_closes(conn, symbol)
+            if len(close) and close.index[-1].date() < today - timedelta(days=1):
+                log.error("[%s] stale: latest close is %s", symbol, close.index[-1].date())
+                failed.append(symbol)
+                continue
             try:
                 result = evaluate_symbol(close)
             except InsufficientData as e:

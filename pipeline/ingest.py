@@ -72,13 +72,22 @@ def parse_bitstamp(payload: dict) -> list[dict]:
 
 
 def parse_kraken(payload: dict) -> list[dict]:
-    """Kraken keys the result by its own pair name (XBTUSD comes back as XXBTZUSD)."""
+    """Kraken keys the result by its own pair name (XBTUSD comes back as XXBTZUSD).
+
+    The last entry is the still-open candle (its time is after result["last"]); drop it so
+    a partial close is never stored.
+    """
     if payload.get("error"):
         raise RuntimeError(f"Kraken error: {payload['error']}")
     keys = [k for k in payload.get("result", {}) if k != "last"]
     if len(keys) != 1:
         raise RuntimeError(f"unexpected Kraken result keys: {keys}")
-    rows = [_row(int(k[0]), k[1], k[2], k[3], k[4], k[6]) for k in payload["result"][keys[0]]]
+    last = payload["result"].get("last")
+    rows = [
+        _row(int(k[0]), k[1], k[2], k[3], k[4], k[6])
+        for k in payload["result"][keys[0]]
+        if last is None or int(k[0]) <= int(last)
+    ]
     return sorted(rows, key=lambda r: r["openTime"])
 
 
@@ -105,9 +114,12 @@ def fetch_kraken(symbol: str, session) -> list[dict]:
 
 
 def fetch_recent(symbol: str, session) -> tuple[str, list[dict]]:
-    """Latest candles from Bitstamp, or from Kraken if Bitstamp fails."""
+    """Latest candles from Bitstamp, or from Kraken if Bitstamp fails or returns nothing."""
     try:
-        return "Bitstamp", fetch_bitstamp(symbol, session, int(time.time()), RECENT_LIMIT)
+        rows = fetch_bitstamp(symbol, session, int(time.time()), RECENT_LIMIT)
+        if rows:
+            return "Bitstamp", rows
+        log.warning("[%s] Bitstamp returned no candles; falling back to Kraken", symbol)
     except (HTTPError, requests.RequestException) as e:
         log.warning("[%s] Bitstamp failed (%s); falling back to Kraken", symbol, e)
     return "Kraken", fetch_kraken(symbol, session)
@@ -128,7 +140,8 @@ def upsert_bronze(conn, rows: list[tuple]) -> int:
             """
             INSERT INTO public.bronze_ticks (source, symbol, ts, payload)
             VALUES (%s, %s, %s, %s)
-            ON CONFLICT (symbol, ts) DO NOTHING
+            ON CONFLICT (symbol, ts) DO UPDATE
+              SET source = EXCLUDED.source, payload = EXCLUDED.payload, ingested_at = now()
             """,
             rows,
         )
@@ -184,6 +197,7 @@ def main() -> None:
             except Exception:
                 log.exception("[%s] failed", sym)
                 failed.append(sym)
+                conn.rollback()  # don't let one DB error abort every later symbol
     if failed:
         log.error("failed symbols: %s", ", ".join(failed))
         sys.exit(1)

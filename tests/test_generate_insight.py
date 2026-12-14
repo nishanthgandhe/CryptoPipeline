@@ -17,9 +17,12 @@ HEALTHY_22 = {
 }
 
 
-def series(n, seed=0):
+TODAY = date(2026, 12, 14)
+
+
+def series(n, seed=0, end=date(2026, 12, 13)):
     rng = np.random.default_rng(seed)
-    idx = pd.date_range("2023-01-01", periods=n, freq="D")
+    idx = pd.date_range(end=pd.Timestamp(end), periods=n, freq="D")
     return pd.Series(100 * np.exp(np.cumsum(rng.normal(0, 0.03, n))), index=idx)
 
 
@@ -111,7 +114,7 @@ def test_run_collects_failures_and_skips_insufficient(monkeypatch):
     written = {}
     monkeypatch.setattr(gi, "load_closes", fake_load)
     monkeypatch.setattr(gi, "write_results", lambda conn, sym, res, fc: written.setdefault(sym, (res, fc)))
-    assert gi.run(object(), ["A", "B", "C"]) == ["C"]
+    assert gi.run(object(), ["A", "B", "C"], today=TODAY) == ["C"]
     assert set(written) == {"A"}
     res, fc = written["A"]
     assert len(fc) == 30 and res.best_method in ("xgboost", "naive")
@@ -130,3 +133,11 @@ def test_main_exits_nonzero_on_failure(monkeypatch):
     with pytest.raises(SystemExit) as e:
         gi.main()
     assert e.value.code == 1
+
+
+def test_run_rejects_stale_symbols(monkeypatch):
+    written = []
+    monkeypatch.setattr(gi, "load_closes", lambda conn, sym: series(400, end=date(2026, 12, 1)))
+    monkeypatch.setattr(gi, "write_results", lambda *a: written.append(a))
+    assert gi.run(object(), ["OLD-USD"], today=TODAY) == ["OLD-USD"]
+    assert written == []

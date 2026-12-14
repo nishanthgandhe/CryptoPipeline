@@ -34,6 +34,46 @@ def conn():
             admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
 
 
+def supabase_like_defaults(conn):
+    """Mimic Supabase: anon/authenticated get ALL on new tables and views in public."""
+    conn.execute(
+        "DO $$ BEGIN "
+        "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF; "
+        "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF; "
+        "END $$"
+    )
+    conn.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated")
+
+
+def test_anon_cannot_write_through_views_with_supabase_defaults(conn):
+    supabase_like_defaults(conn)
+    migrate.apply_migrations(conn, MIGRATIONS)
+    conn.execute(
+        "INSERT INTO public.bronze_ticks (source, symbol, ts, payload) "
+        "VALUES ('crypto', 'BTC-USD', now(), '{\"close\": \"1\"}'::jsonb)"
+    )
+    conn.execute("SET ROLE anon")
+    for stmt in ("UPDATE public.silver_prices SET symbol = 'HACKED'",
+                 "DELETE FROM public.silver_prices",
+                 "INSERT INTO public.bronze_ticks (source, symbol, ts, payload) VALUES ('x','y',now(),'{}')"):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(stmt)
+    conn.execute("SELECT * FROM public.silver_prices").fetchall()  # reads still allowed
+    conn.execute("RESET ROLE")
+    assert conn.execute("SELECT count(*) FROM public.bronze_ticks").fetchone()[0] == 1
+
+
+def test_anon_cannot_touch_schema_migrations_with_supabase_defaults(conn):
+    supabase_like_defaults(conn)
+    migrate.apply_migrations(conn, MIGRATIONS)
+    conn.execute("SET ROLE anon")
+    for stmt in ("SELECT * FROM schema_migrations",
+                 "DELETE FROM schema_migrations",
+                 "INSERT INTO schema_migrations (filename) VALUES ('999_skip.sql')"):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(stmt)
+
+
 def test_apply_twice_is_noop(conn):
     assert migrate.apply_migrations(conn, MIGRATIONS) == ["001_tables.sql", "002_views.sql"]
     assert migrate.apply_migrations(conn, MIGRATIONS) == []
@@ -110,3 +150,30 @@ def test_generate_insight_writes_match_schema(conn):
     assert row["forecast_for_day"] == date(2026, 12, 13) and row["forecast_close"] == 102.0
     assert row["details"].startswith("1-day holdout (30 days)")
     assert len(conn.execute("SELECT * FROM public.latest_forecasts_all").fetchall()) == 2
+
+
+def test_upsert_bronze_replaces_a_partial_candle(conn):
+    import ingest
+
+    migrate.apply_migrations(conn, MIGRATIONS)
+    partial = ingest._row(1797210000, 1, 1, 1, "100", 1)
+    final = ingest._row(1797210000, 1, 1, 1, "105", 1)
+    ingest.upsert_bronze(conn, ingest.normalize_to_bronze_rows("BTC-USD", [partial]))
+    ingest.upsert_bronze(conn, ingest.normalize_to_bronze_rows("BTC-USD", [final]))
+    rows = conn.execute("SELECT payload->>'close' FROM public.bronze_ticks").fetchall()
+    assert rows == [("105",)]
+
+
+def test_load_closes_excludes_the_unfinished_utc_day(conn):
+    from psycopg.rows import dict_row
+
+    import generate_insight as gi
+
+    migrate.apply_migrations(conn, MIGRATIONS)
+    conn.execute(
+        "INSERT INTO public.bronze_ticks (source, symbol, ts, payload) VALUES "
+        "('crypto', 'BTC-USD', date_trunc('day', now()) - interval '1 hour', '{\"close\": \"100\"}'), "
+        "('crypto', 'BTC-USD', now(), '{\"close\": \"999\"}')"
+    )
+    conn.row_factory = dict_row
+    assert list(gi.load_closes(conn, "BTC-USD")) == [100.0]

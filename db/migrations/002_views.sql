@@ -82,6 +82,14 @@ FROM latest l
 JOIN first_day fd ON fd.run_id = l.run_id
 JOIN public.model_forecasts f ON f.run_id = l.run_id AND f.ds = fd.ds;
 
+-- Supabase's default privileges grant ALL on new views to anon/authenticated, and simple
+-- views such as silver_prices are auto-updatable (they run with the owner's rights, which
+-- bypass RLS). Revoke everything first, then allow reads only.
+REVOKE ALL ON public.silver_prices, public.price_daily, public.gold_daily_metrics,
+              public.symbols, public.price_last_120d, public.latest_spot,
+              public.latest_forecasts_all, public.latest_forecast_insight
+  FROM anon, authenticated;
+
 GRANT SELECT ON public.silver_prices, public.price_daily, public.gold_daily_metrics,
                 public.symbols, public.price_last_120d, public.latest_spot,
                 public.latest_forecasts_all, public.latest_forecast_insight

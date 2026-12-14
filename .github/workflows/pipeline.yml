@@ -24,8 +24,11 @@ jobs:
         with: { python-version: "3.11" }
       - run: pip install -r pipeline/requirements.txt
       - name: Apply migrations
+        id: migrate
         run: python pipeline/migrate.py
       - name: Ingest
         run: python pipeline/ingest.py
       - name: Evaluate, select and forecast
+        # Runs even if ingest failed for some symbols; stale symbols are rejected inside.
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
         run: python pipeline/generate_insight.py

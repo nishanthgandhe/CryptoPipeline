@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
       - run: pip install -r pipeline/requirements.txt
-      - run: python pipeline/migrate.py
+      - id: migrate
+        run: python pipeline/migrate.py
       - run: python pipeline/ingest.py
-      - run: python pipeline/generate_insight.py
+      - if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
+        run: python pipeline/generate_insight.py
