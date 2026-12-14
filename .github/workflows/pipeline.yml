@@ -1,56 +1,34 @@
-# .github/workflows/pipeline.yml
-name: cryptopipe-hourly
+# Daily pipeline: apply migrations, ingest the latest candles, evaluate + forecast.
+# Disabled on GitHub (the project is archived and its database is offline).
+name: cryptopipe-daily
 
 on:
   schedule:
-    - cron: "5 * * * *"
+    - cron: "15 0 * * *"   # 00:15 UTC, just after the daily candle closes
   workflow_dispatch:
 
 jobs:
   run-pipeline:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    # Map uppercase secrets -> lowercase env your code reads
+    timeout-minutes: 30
     env:
-      DB_HOST:     ${{ secrets.DB_HOST }}
-      DB_NAME:     ${{ secrets.DB_NAME }}
-      DB_USER:     ${{ secrets.DB_USER }}
-      DB_PASS:     ${{ secrets.DB_PASS }}
-      DB_PORT:     ${{ secrets.DB_PORT }}
-      SYMBOLS: BTC-USD, ETH-USD, XRP-USD, LTC-USD, BCH-USD, LINK-USD, ADA-USD, XLM-USD, SOL-USD, DOT-USD, MATIC-USD, DOGE-USD, AVAX-USD, TRX-USD, ATOM-USD, ETC-USD, ALGO-USD, XMR-USD, ICP-USD, NEAR-USD, FIL-USD, APT-USD, HBAR-USD, UNI-USD, AAVE-USD, MKR-USD, SNX-USD, INJ-USD, STX-USD, GRT-USD
-      TRAIN_WINDOW_DAYS: "0"           
-      USE_DEEP: "0"                    
-      USE_PROPHET: "0"                 
-      LOG_SPACE: "1"                   
-
+      DB_HOST: ${{ secrets.DB_HOST }}
+      DB_NAME: ${{ secrets.DB_NAME }}
+      DB_USER: ${{ secrets.DB_USER }}
+      DB_PASS: ${{ secrets.DB_PASS }}
+      DB_PORT: ${{ secrets.DB_PORT }}
+      PGSSLMODE: require
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
-
-      - name: Install deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r pipeline/requirements.txt
-
-      - name: Show connection target (sanity check)
-        run: |
-          python - <<'PY'
-          import os
-          print("CONNECT TO:", os.getenv("DB_HOST"), os.getenv("DB_NAME"), os.getenv("DB_USER"), os.getenv("DB_PORT"))
-          missing = [k for k in ("DB_HOST","DB_NAME","DB_USER","DB_PORT") if not os.getenv(k)]
-          if missing: raise SystemExit(f"Missing envs: {missing}")
-          PY
-
-      - name: Ingest bronze
+      - run: pip install -r pipeline/requirements.txt
+      - name: Apply migrations
+        id: migrate
+        run: python pipeline/migrate.py
+      - name: Ingest
         run: python pipeline/ingest.py
-    
-      - name: Ingest metrics
-        run: python pipeline/ingest_metrics.py
-
-      - name: Run transforms (silver & gold)
-        run: python pipeline/run_etl.py
-
-      - name: Generate forecast + insight
+      - name: Evaluate, select and forecast
+        # Runs even if ingest failed for some symbols; stale symbols are rejected inside.
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
         run: python pipeline/generate_insight.py

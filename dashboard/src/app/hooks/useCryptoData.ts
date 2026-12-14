@@ -16,33 +16,20 @@ export function useCryptoData(symbol: string) {
     modelInfo: ModelInfo | null;
   } | null>(null);
 
-  const getModelInfo = (method: string, symbol: string): ModelInfo => {
+  // Mirrors pipeline/model.py (FEATURE_COLUMNS) and the selection rule in generate_insight.py.
+  const getModelInfo = (method: string): ModelInfo => {
     switch (method) {
-      case 'xgboost': {
-        // Feature lists mirror prepare_multivariate_data / prepare_price_only_data
-        // in pipeline/generate_insight.py. Only BTC-USD has volume/supply data.
-        const isBTC = symbol === 'BTC-USD';
+      case 'xgboost':
         return {
           method: 'XGBoost',
-          description: isBTC
-            ? 'Gradient-boosted trees on a 14-day window of price, trade volume and supply features (BTC only).'
-            : 'Gradient-boosted trees on a 14-day window of price-derived features.',
-          features: isBTC
-            ? ['Close', 'Trade volume', 'Total supply', 'Daily % change', 'Momentum (3d, 7d)', '7d volatility', 'Price / 7d SMA', 'Volume % change']
-            : ['Close', '% change (1d, 2d)', 'Momentum (3d, 7d, 14d)', 'Price / SMA (5, 10, 20)', 'SMA5 / SMA20', 'Volatility (5d, 10d)', 'Volatility ratio (5d/10d)', '5d range position'],
-        };
-      }
-      case 'holtwinters':
-        return {
-          method: 'Holt-Winters',
-          description: 'Exponential smoothing with additive trend and 7-day seasonality (trend-only if that fit fails), using fixed smoothing parameters.',
-          features: ['Close'],
+          description: 'Gradient-boosted trees predicting the next-day log return from 30 days of price-derived features; served only when it beat the naive baseline on the 1-day holdout.',
+          features: ['Daily log returns (last 14 days)', 'Mean and volatility of returns (7, 14, 30 days)', 'Close / moving average (5, 10, 20 days)', 'Position in 5-day range'],
         };
       case 'naive':
         return {
-          method: 'Naive (last price)',
-          description: 'Repeats the last close in its input series for every horizon.',
-          features: ['Close'],
+          method: 'Naive (latest close)',
+          description: 'Repeats the latest close. Served when XGBoost did not beat it on the 1-day holdout.',
+          features: ['Latest close'],
         };
       default:
         return {
@@ -54,39 +41,28 @@ export function useCryptoData(symbol: string) {
   };
 
   useEffect(() => {
+    // Same list as pipeline/symbols.txt; used if the symbols view can't be read.
+    const fallbackSymbols = [
+      "BTC-USD", "ETH-USD", "XRP-USD", "LTC-USD", "BCH-USD", "LINK-USD",
+      "ADA-USD", "XLM-USD", "SOL-USD", "DOT-USD", "DOGE-USD", "AVAX-USD",
+      "TRX-USD", "ALGO-USD", "ICP-USD", "NEAR-USD", "HBAR-USD", "UNI-USD",
+      "AAVE-USD", "INJ-USD", "GRT-USD", "POL-USD",
+    ];
     const fetchSymbols = async () => {
       try {
-        console.log("Fetching symbols...");
+        // Tables are RLS-protected; the dashboard reads only views.
         const { data, error } = await supabase
-          .from("insights")
+          .from("symbols")
           .select("symbol")
           .order("symbol");
-        
-        if (error) {
-          console.error("Failed to fetch symbols:", error);
-          const fallbackSymbols = [
-            "BTC-USD", "ETH-USD", "XRP-USD", "LTC-USD", "BCH-USD", "LINK-USD",
-            "ADA-USD", "XLM-USD", "SOL-USD", "DOT-USD", "DOGE-USD", "AVAX-USD",
-            "ALGO-USD", "ICP-USD", "NEAR-USD", "HBAR-USD", "UNI-USD", "AAVE-USD",
-            "MKR-USD", "SNX-USD", "INJ-USD", "GRT-USD"
-          ];
-          console.log("Using fallback symbols:", fallbackSymbols);
+        if (error || !data || data.length === 0) {
+          if (error) console.error("Failed to fetch symbols:", error);
           setSymbols(fallbackSymbols);
           return;
         }
-        
-        const uniqueSymbols = [...new Set(data?.map(d => d.symbol) || [])];
-        console.log("Fetched symbols from DB:", uniqueSymbols);
-        setSymbols(uniqueSymbols);
+        setSymbols(data.map(d => d.symbol));
       } catch (e) {
         console.error("Connection error:", e);
-        const fallbackSymbols = [
-          "BTC-USD", "ETH-USD", "XRP-USD", "LTC-USD", "BCH-USD", "LINK-USD",
-          "ADA-USD", "XLM-USD", "SOL-USD", "DOT-USD", "DOGE-USD", "AVAX-USD",
-          "ALGO-USD", "ICP-USD", "NEAR-USD", "HBAR-USD", "UNI-USD", "AAVE-USD",
-          "MKR-USD", "SNX-USD", "INJ-USD", "GRT-USD"
-        ];
-        console.log("Using fallback symbols due to error:", fallbackSymbols);
         setSymbols(fallbackSymbols);
       }
     };
@@ -138,7 +114,7 @@ export function useCryptoData(symbol: string) {
         });
 
         const forecastMethod = multiForecasts.length > 0 ? multiForecasts[0].forecast_method : 'unknown';
-        const modelInfo = getModelInfo(forecastMethod, symbol);
+        const modelInfo = getModelInfo(forecastMethod);
 
         setData({
           symbol,

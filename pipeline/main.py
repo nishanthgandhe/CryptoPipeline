@@ -6,8 +6,10 @@ from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import os
+import sys
 import asyncio
 import secrets
+from pathlib import Path
 from datetime import datetime
 from typing import Dict, Any, Optional
 import logging
@@ -28,6 +30,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+PIPELINE_DIR = Path(__file__).resolve().parent
+# Same order as .github/workflows/pipeline.yml.
+PIPELINE_STEPS = ["migrate.py", "ingest.py", "generate_insight.py"]
 
 pipeline_status = {
     "is_running": False,
@@ -85,10 +91,10 @@ async def run_python_script(script_name: str) -> tuple[str, str, int]:
     """Run a Python script asynchronously"""
     try:
         process = await asyncio.create_subprocess_exec(
-            "python", script_name,
+            sys.executable, script_name,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd="/app"  # Railway working directory
+            cwd=PIPELINE_DIR,
         )
         
         stdout, stderr = await process.communicate()
@@ -96,25 +102,36 @@ async def run_python_script(script_name: str) -> tuple[str, str, int]:
     except Exception as e:
         return "", str(e), 1
 
+async def run_steps() -> dict[str, str]:
+    """Run PIPELINE_STEPS in order and return each step's stdout tail.
+
+    A failed migration stops the run (the schema may be wrong). Otherwise every step runs
+    even if an earlier one failed, so one failing symbol in ingest doesn't block forecasts
+    for the rest; the run still raises at the end. Same policy as the workflow.
+    """
+    outputs: dict[str, str] = {}
+    errors: list[str] = []
+    for step in PIPELINE_STEPS:
+        pipeline_status["progress"] = f"Running {step}..."
+        stdout, stderr, returncode = await run_python_script(step)
+        outputs[step] = stdout[-500:] if stdout else "No output"
+        if returncode != 0:
+            errors.append(f"{step} failed: {stderr[-500:]}")
+            if step == "migrate.py":
+                break
+        else:
+            logger.info("%s completed", step)
+    if errors:
+        raise Exception("; ".join(errors))
+    return outputs
+
+
 async def run_pipeline_background():
     """Run the complete data pipeline in background"""
     try:
         pipeline_status["is_running"] = True
-        pipeline_status["progress"] = "Starting data ingestion..."
         logger.info("Starting data pipeline...")
-        
-        stdout, stderr, returncode = await run_python_script("ingest.py")
-        if returncode != 0:
-            raise Exception(f"Ingestion failed: {stderr}")
-        
-        logger.info("Data ingestion completed successfully")
-        pipeline_status["progress"] = "Data ingestion complete. Starting ML training..."
-        
-        stdout, stderr, returncode = await run_python_script("generate_insight.py")
-        if returncode != 0:
-            raise Exception(f"Insight generation failed: {stderr}")
-        
-        logger.info("ML training and prediction completed successfully")
+        await run_steps()
         pipeline_status["progress"] = "Pipeline completed successfully"
         pipeline_status["last_run"] = datetime.utcnow().isoformat()
         pipeline_status["last_error"] = None
@@ -144,7 +161,7 @@ async def refresh_data(background_tasks: BackgroundTasks):
         timestamp=datetime.utcnow().isoformat(),
         details={
             "estimated_duration": "10-15 minutes",
-            "steps": ["Data ingestion", "ML model training", "Forecast generation"],
+            "steps": PIPELINE_STEPS,
             "note": "Check /status endpoint for progress updates"
         }
     )
@@ -160,23 +177,8 @@ async def refresh_data_sync():
     
     try:
         pipeline_status["is_running"] = True
-        pipeline_status["progress"] = "Starting data ingestion..."
         logger.info("Starting synchronous data pipeline...")
-        
-        # Step 1: Data Ingestion
-        stdout1, stderr1, returncode1 = await run_python_script("ingest.py")
-        if returncode1 != 0:
-            raise Exception(f"Ingestion failed: {stderr1}")
-        
-        logger.info("Data ingestion completed successfully")
-        pipeline_status["progress"] = "Data ingestion complete. Starting ML training..."
-        
-        # Step 2: ML Model Training and Prediction
-        stdout2, stderr2, returncode2 = await run_python_script("generate_insight.py")
-        if returncode2 != 0:
-            raise Exception(f"Insight generation failed: {stderr2}")
-        
-        logger.info("ML training and prediction completed successfully")
+        outputs = await run_steps()
         pipeline_status["progress"] = "Pipeline completed successfully"
         pipeline_status["last_run"] = datetime.utcnow().isoformat()
         pipeline_status["last_error"] = None
@@ -186,10 +188,8 @@ async def refresh_data_sync():
             message="Data pipeline completed successfully",
             timestamp=datetime.utcnow().isoformat(),
             details={
-                "duration": "Pipeline completed synchronously",
-                "steps_completed": ["Data ingestion", "ML model training", "Forecast generation"],
-                "ingestion_output": stdout1[-500:] if stdout1 else "No output",
-                "ml_output": stdout2[-500:] if stdout2 else "No output"
+                "steps_completed": PIPELINE_STEPS,
+                "outputs": outputs,
             }
         )
         
