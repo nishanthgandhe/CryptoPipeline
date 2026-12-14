@@ -31,5 +31,4 @@ export type ModelInfo = {
   method: string;
   description: string;
   features: string[];
-  accuracy: string;
 }

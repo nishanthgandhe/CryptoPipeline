@@ -1,278 +1,137 @@
-# CryptoPipeline 🚀
+# CryptoPipeline (archived)
 
-![Live Demo](https://img.shields.io/badge/Live%20Demo-Vercel-blue) ![Python](https://img.shields.io/badge/Python-3.13-green) ![Next.js](https://img.shields.io/badge/Next.js-15.4-black) ![XGBoost](https://img.shields.io/badge/ML-XGBoost-orange) ![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL-blue)
+> **Status: archived Summer 2025 project. The deployment is offline.**
+> The database, backend host and scheduled job are no longer running, so nothing here is live.
 
-**Production-ready AI cryptocurrency prediction platform** with automated ML pipeline, cloud deployment, and real-time forecasting for 22+ cryptocurrencies.
+CryptoPipeline pulled hourly crypto prices from Bitstamp into Postgres (Supabase), rolled them
+up to daily closes with SQL views, trained one model per symbol, and stored 1–30 day price
+forecasts. A Next.js dashboard showed the price history and the stored forecasts.
 
-![CryptoPipeline Dashboard](https://github.com/nishanthgandhe/CryptoPipeline/blob/main/image.png)
-*Live dashboard showing Bitcoin forecasting with XGBoost Enhanced model, interactive 1-30 day prediction slider, and real-time price charts*
+The forecasts were **not reliably evaluated**. See [Known limitations](#known-limitations)
+before you read anything into them.
 
-> **🎯 Key Achievement**: 95.5% of cryptocurrencies successfully use advanced XGBoost models with 14+ technical indicators for aggressive trend predictions.
+![Dashboard screenshot](image.png)
+*The dashboard in Summer 2025. Some text in this screenshot, such as "AI-driven" and
+"2+ years of historical data with technical indicators", and the Refresh button, has since
+been removed because the code did not back it up.*
 
-## � What Makes This Project Stand Out
+## What the code does
 
-### 🤖 **Advanced ML Architecture**
-- **XGBoost with 14+ Technical Indicators**: RSI, MACD, Bollinger Bands, moving averages, volatility metrics
-- **Intelligent Model Selection**: Automatically chooses optimal algorithm per cryptocurrency based on data availability
-- **Aggressive Prediction Thresholds**: 40% confidence thresholds for bold, trend-following forecasts
-- **Model Transparency**: Dashboard shows which ML model is used and why for each crypto
+| Step | File | What it does |
+|------|------|--------------|
+| Ingest prices | `pipeline/ingest.py` | Fetches the latest 300 hourly OHLC candles per symbol from Bitstamp and upserts them into `bronze_ticks` as JSON. With `BACKFILL_DAYS > 0` it pages further back. On a non-404 Bitstamp error it tries Kraken. |
+| Ingest BTC metrics | `pipeline/ingest_metrics.py` | Loads three static blockchain.com exports (`pipeline/market-price.json`, `total-bitcoins.json`, `trade-volume.json`) into `bronze_daily_metrics`. BTC only. |
+| Transform | `pipeline/run_etl.py` + `transform.sql`, `metrics.sql` | Drops and recreates the views on every run: `silver_prices`, then `price_daily` (last hourly close of each UTC day), `gold_daily_metrics`, `symbols`, `price_last_120d`, `latest_spot`, `latest_forecasts_all`, `latest_forecast_insight`. |
+| Train and forecast | `pipeline/generate_insight.py` | Per symbol: holds out the last 10% (at least 14 days) and compares XGBoost (or Holt-Winters when there's too little data) against a naive baseline. It picks a model, forecasts 1–30 days ahead and writes to `model_training_runs`, `model_forecasts` and `insights`. |
+| Schedule | `.github/workflows/pipeline.yml` | Ran the four steps **hourly** on GitHub Actions. GitHub has since disabled it for inactivity. `backfill.yml` is the same pipeline with a manual `days` input. |
+| Admin API | `pipeline/main.py` | A FastAPI app whose POST routes run the scripts as subprocesses. It does **not** serve forecasts. It was deployed on Railway, which is now offline. |
+| Dashboard | `dashboard/` | Next.js 15 + Recharts. It reads the Supabase views directly with the public anon key: 120-day price chart with a 7-day moving average, a 1–30 day forecast slider, and the model name and features. |
 
-### 🚀 **Production Cloud Deployment**
-- **Live Application**: [crypto-pipeline.vercel.app](https://crypto-pipeline.vercel.app/)
-- **Microservices Architecture**: Frontend (Vercel) + Backend API (Railway) + Database (Supabase)
-- **CI/CD Pipeline**: GitHub Actions for automated deployment
-- **Environment Management**: Secure configuration with cloud environment variables
+### Models in `generate_insight.py`
 
-### � **Automated ETL Pipeline**
-- **One-Click Refresh**: Complete data ingestion and ML retraining from dashboard UI
-- **Synchronous Processing**: 15-minute end-to-end pipeline execution with real-time status
-- **FastAPI Backend**: RESTful API wrapper for Python ML scripts in production
-- **Database Integration**: Automated schema management and data validation
+- **XGBoost, BTC:** a 14-day window of close, trade volume, total supply, daily % change,
+  3d and 7d momentum, 7d volatility, price / 7d SMA, and volume % change. All features are
+  min-max scaled. This branch runs for any symbol with volume data, and only BTC has it.
+- **XGBoost, all other symbols:** a 14-day window of price-only features: % changes, momentum,
+  price/SMA ratios, volatility and 5-day range position.
+- **Holt-Winters:** additive trend plus 7-day seasonality with fixed smoothing parameters.
+  In practice it only runs when the price-only XGBoost path raises an error. The "fewer than
+  44 rows" fallback can't trigger, because symbols with fewer than 60 daily closes are
+  skipped first.
+- **Naive:** repeats the last close.
+- **30-day forecasts:** recursive. Each predicted close is fed back in as the next input.
 
-## 🏗️ Production Architecture
+No other technical indicators are computed. That includes RSI, MACD, Bollinger Bands, ADX,
+Stochastic, Williams %R, OBV and ATR. There is no hyperparameter search, cross-validation,
+parallel training, or confidence/prediction interval.
 
-```
-┌─────────────────┐    ┌──────────────────┐    ┌─────────────────────┐
-│   Frontend UI   │    │   Backend API    │    │    Database         │
-│   (Vercel)      │    │   (Railway)      │    │   (Supabase)        │
-│                 │    │                  │    │                     │
-│ • Next.js 15.4  │───▶│ • FastAPI        │───▶│ • PostgreSQL        │
-│ • TypeScript     │    │ • Python 3.13   │    │ • Real-time sync    │
-│ • Recharts      │    │ • XGBoost ML     │    │ • Optimized queries │
-│ • Tailwind CSS  │    │ • Async pipeline │    │ • Automated backups │
-│                 │    │                  │    │                     │
-└─────────────────┘    └──────────────────┘    └─────────────────────┘
-          │                       │                        │
-          └───────────────────────┼────────────────────────┘
-                                  ▼
-                      ┌──────────────────┐
-                      │  Automated Jobs  │
-                      │                  │
-                      │ • Data Ingestion │
-                      │ • ML Training    │
-                      │ • Forecasting    │
-                      │ • CI/CD Pipeline │
-                      └──────────────────┘
-```
+### Symbols
 
-## 🎯 Cryptocurrency Tracking & Prediction Models
+The workflows list 30 symbols. Some of them never produced data (see limitations).
 
-### **Supported Cryptocurrencies (22+)**
-**Primary Markets**: BTC, ETH, XRP, LTC, BCH, ADA, DOT, LINK, XLM, UNI  
-**Emerging Assets**: SOL, DOGE, AVAX, ALGO, ATOM, VET, ICP, THETA, FTT, NEAR, SAND, MANA
+## Known limitations
 
-### **ML Model Selection Strategy**
-```python
-# Intelligent model selection based on data availability
-if has_volume_data and has_metrics:
-    model = XGBoostEnhanced(features=14)  # 95.5% success rate
-elif has_price_history > 2_years:
-    model = XGBoostPriceOnly(features=8)
-else:
-    model = HoltWinters()  # Statistical fallback
-```
+**Evaluation and modeling (`pipeline/generate_insight.py`)**
 
-### **Technical Indicators Used**
-- **Trend**: SMA(7,30), EMA(12,26), MACD, ADX
-- **Momentum**: RSI, Stochastic, Williams %R
-- **Volatility**: Bollinger Bands, ATR, Standard Deviation  
-- **Volume**: OBV, Volume SMA, Volume Rate of Change
-- **Price Action**: High/Low ratios, Price momentum, Candlestick patterns
+1. **XGBoost was accepted even when it was worse than naive.** It is chosen if its holdout
+   MAE is below `naive_mae * 1.35` (multivariate branch) or `* 1.40` (price-only branch). So
+   a model up to 35–40% worse than the baseline could still be served.
+2. **The naive comparison is unfair.** XGBoost makes one-step-ahead predictions using the
+   true lagged values. The naive baseline is one fixed price from just before the holdout,
+   which makes it a 1- to `holdout_len`-step forecast.
+3. **The multivariate branch is off by one day.** `create_supervised_dataset` builds targets
+   for rows `look_back … len-2`, but they are compared against `df['close'][-holdout_len:]`
+   (rows `len-holdout_len … len-1`). Predictions are scored against the next day's price.
+4. **Leakage.** `MinMaxScaler` is fit on the full series, including the holdout.
+5. **The 30-day forecasts are never evaluated.** They are made recursively. Every non-price
+   feature is frozen at its last observed value, and only one-step error is measured, even
+   though the dashboard shows 1–30 days.
+6. **The tree models predict price levels.** Gradient-boosted trees can't output values
+   above the training range, so they can't forecast a new high.
+7. **The Holt-Winters branch forecasts from a stale point.** The final model is fit on the
+   training split only, so its "next day" forecast starts at the end of training, at least
+   14 days before the latest data. When naive wins in that branch, it also repeats the last
+   training close, not the latest close.
+8. **Single holdout split.** There is no walk-forward or rolling evaluation, and no
+   prediction intervals.
 
-## 💾 Database Architecture
+**Data**
 
-### **PostgreSQL Schema (Supabase)**
-```sql
--- Core price data with optimized indexing
-CREATE TABLE price_daily (
-    symbol VARCHAR(10) PRIMARY KEY,
-    date DATE NOT NULL,
-    price DECIMAL(20,8),
-    volume BIGINT,
-    market_cap BIGINT,
-    INDEX idx_symbol_date (symbol, date)
-);
+9. **The BTC metrics data is static and ends in August 2025.** The three JSON files are
+   one-off exports. `trade-volume.json` only covers 2024-08-21 to 2025-08-20, and
+   `total-bitcoins.json` ends on 2025-08-14. The "multivariate" BTC model forward- and
+   back-fills the gaps, so outside that window its volume and supply features are constants.
+   `market-price.json` starts in 2009 with zero prices.
+10. **Several listed symbols were never ingested.** Bitstamp returns 404 for MATIC (renamed
+    to POL), XMR, FIL, MKR and STX. `ingest.py` skips a symbol on 404 instead of falling
+    back to Kraken. In a December 2026 check, ATOM, ETC, APT and SNX were listed on Bitstamp
+    but had almost no trades and frozen prices.
+11. **The Kraken fallback is broken for older pairs.** Kraken keys its response by names
+    like `XXBTZUSD`, while the code looks up `XBTUSD`.
 
--- ML model predictions with metadata
-CREATE TABLE model_forecasts (
-    id SERIAL PRIMARY KEY,
-    symbol VARCHAR(10),
-    model_type VARCHAR(50),
-    forecast_date DATE,
-    predicted_price DECIMAL(20,8),
-    confidence_score DECIMAL(5,4),
-    features_used TEXT[]
-);
+**Engineering**
 
--- Model performance tracking
-CREATE TABLE training_runs (
-    run_id UUID PRIMARY KEY,
-    symbol VARCHAR(10),
-    model_type VARCHAR(50),
-    accuracy_score DECIMAL(5,4),
-    feature_importance JSONB,
-    created_at TIMESTAMP DEFAULT NOW()
-);
-```
+12. Errors are often printed and swallowed. For example, `write_results_to_db` and
+    `ingest_metrics.py` log the failure and exit 0.
+13. The table definitions (DDL) are not in the repo. Only the views are.
+14. An hourly job produced daily forecasts. `run_etl.py` recreates every view on each run.
+15. `pipeline/main.py` assumes Railway's `/app` working directory and skips
+    `ingest_metrics.py` and `run_etl.py`.
+16. The only automated tests cover the admin-route auth (`tests/`). There is no CI.
 
-### **Database Features**
-- **Real-time Sync**: Automatic data synchronization across all clients
-- **Optimized Queries**: Strategic indexing for sub-second response times
-- **Data Validation**: Automated integrity checks and constraint enforcement
-- **Backup Strategy**: Point-in-time recovery with 30-day retention
+More detail is in [`docs/phase-0-findings.md`](docs/phase-0-findings.md).
 
-## � Automated Jobs & Pipeline
+## Admin API auth
 
-### **Data Pipeline Workflow**
-1. **Data Ingestion** (5 minutes)
-   - Real-time API data collection from multiple cryptocurrency exchanges
-   - Data validation, cleaning, and normalization
-   - Automated error handling and retry logic
+The POST routes in `pipeline/main.py` (`/refresh-data`, `/refresh-data-sync`, `/ingest-only`,
+`/generate-forecasts`) require `Authorization: Bearer $ADMIN_TOKEN`:
 
-2. **Feature Engineering** (3 minutes)
-   - Calculate 14+ technical indicators using sliding windows
-   - Generate price momentum and volatility metrics
-   - Create composite features for enhanced model performance
+- If `ADMIN_TOKEN` is unset or empty, they return **503**.
+- If the token is missing or wrong, they return **401**.
 
-3. **ML Model Training** (7 minutes)
-   - Parallel training across 22+ cryptocurrencies
-   - Hyperparameter optimization with cross-validation
-   - Model selection based on performance metrics
+The dashboard's refresh button and its `/api/refresh-data` proxy were removed. See
+[`docs/decisions/001-remove-dashboard-refresh.md`](docs/decisions/001-remove-dashboard-refresh.md).
 
-4. **Forecast Generation** (2 minutes)
-   - 1-30 day predictions with confidence intervals
-   - Risk assessment and uncertainty quantification
-   - Database storage with metadata tracking
+## Running it
 
-### **Automated Job Scheduling**
-- **Manual Trigger**: One-click refresh from dashboard UI
-- **Background Processing**: Asynchronous FastAPI endpoints
-- **Status Monitoring**: Real-time pipeline progress tracking
-- **Error Recovery**: Automatic failover to backup models
+You need a Postgres database with the tables the scripts write to. Their schema is not
+in the repo (limitation 13).
 
-## 🚀 Deployment & DevOps
-
-### **Cloud Infrastructure**
-- **Frontend Hosting**: Vercel with global CDN and edge functions
-- **Backend API**: Railway with automatic scaling and zero-downtime deployments  
-- **Database**: Supabase PostgreSQL with connection pooling
-- **CI/CD**: GitHub Actions for automated testing and deployment
-
-### **Environment Configuration**
 ```bash
-# Production Environment Variables
-NEXT_PUBLIC_BACKEND_URL=https://cryptopipeline-production.up.railway.app
-DB_HOST=db.supabase.co
-DB_NAME=postgres
-DB_USER=postgres
-DB_PASS=[secure_password]
-DB_PORT=5432
+python3.11 -m venv venv && source venv/bin/activate
+pip install -r pipeline/requirements.txt -r pipeline/requirements-dev.txt
+cp .env.example .env          # fill in DB_* values
+
+python pipeline/ingest.py
+python pipeline/ingest_metrics.py
+python pipeline/run_etl.py
+python pipeline/generate_insight.py
+
+pytest                        # admin-route auth tests; no database needed
+
+cd dashboard && cp .env.example .env.local && npm install && npm run dev
 ```
 
-### **Performance Metrics**
-- **API Response Time**: <200ms average
-- **Database Query Time**: <50ms for forecast retrieval
-- **ML Pipeline Duration**: 15 minutes end-to-end
-- **Dashboard Load Time**: <2 seconds
-- **Uptime**: 99.9% availability
+## License
 
-## 🛠️ Tech Stack
-
-### **Backend (Python)**
-- **XGBoost**: Primary ML framework for cryptocurrency prediction
-- **FastAPI**: High-performance API framework with automatic documentation
-- **Pandas**: Data manipulation and feature engineering
-- **psycopg2**: PostgreSQL database connectivity
-- **Uvicorn**: ASGI server for production deployment
-
-### **Frontend (TypeScript)**
-- **Next.js 15.4**: React framework with server-side rendering
-- **Recharts**: Interactive cryptocurrency price charts
-- **Tailwind CSS**: Utility-first CSS framework
-- **React Hooks**: Custom hooks for data fetching and state management
-
-### **Infrastructure**
-- **PostgreSQL**: Primary database with ACID compliance
-- **Vercel**: Frontend hosting with global edge network
-- **Railway**: Backend hosting with automatic Docker deployment
-- **GitHub Actions**: CI/CD pipeline with automated testing
-
-## 🚀 Quick Start
-
-### **Local Development Setup**
-```bash
-# 1. Clone and setup environment
-git clone https://github.com/NishanthGandhe/CryptoPipeline.git
-cd CryptoPipeline
-
-# 2. Backend setup
-cd pipeline
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-
-# 3. Frontend setup  
-cd ../dashboard
-npm install
-npm run dev
-
-# 4. Environment variables
-# Copy .env.example to .env and configure database credentials
-```
-
-### **Production Deployment**
-The application is already deployed and ready to use:
-- **Live Demo**: [crypto-pipeline-hvkhdclec-nishanth-gandhes-projects-101d2421.vercel.app](https://crypto-pipeline-hvkhdclec-nishanth-gandhes-projects-101d2421.vercel.app/)
-- **Backend API**: Railway auto-deployment from main branch
-- **Database**: Supabase PostgreSQL with real-time sync
-
-## 📊 Key Features & Achievements
-
-### **Dashboard Highlights**
-- 📈 **Interactive Forecasting**: 1-30 day prediction slider with real-time updates
-- 🎯 **Model Transparency**: See which ML algorithm is used for each cryptocurrency and why
-- 📱 **Responsive Design**: Optimized for desktop, tablet, and mobile devices
-- ⚡ **Real-time Updates**: Live price charts with 7-day moving averages
-- 🔄 **One-click Refresh**: Trigger complete ML pipeline from the UI
-
-### **Technical Achievements**
-- ✅ **95.5% XGBoost Adoption**: Successfully implemented advanced ML for nearly all cryptocurrencies
-- ✅ **Production Deployment**: Full cloud infrastructure with CI/CD pipeline
-- ✅ **Automated ETL**: End-to-end data pipeline with error handling and recovery
-- ✅ **Scalable Architecture**: Microservices design for easy extension and maintenance
-- ✅ **Real-time Processing**: Synchronous and asynchronous API endpoints for different use cases
-
-## 🏆 Why This Project Stands Out
-
-### **For Recruiters & Technical Evaluators**
-
-**🔬 Advanced Machine Learning Implementation**
-- Implemented production-grade XGBoost models with hyperparameter optimization
-- Created intelligent model selection system based on data availability
-- Achieved 95.5% success rate in deploying advanced ML across diverse cryptocurrency datasets
-
-**☁️ Full-Stack Cloud Architecture** 
-- Designed and deployed microservices architecture across 3 cloud platforms
-- Implemented CI/CD pipeline with GitHub Actions for automated deployment
-- Built scalable REST API with FastAPI and automated documentation
-
-**📊 Real-Time Data Engineering**
-- Developed ETL pipeline handling real-time cryptocurrency market data
-- Implemented database optimization with strategic indexing and query performance
-- Created synchronous and asynchronous processing capabilities
-
-**🎯 Production-Ready Features**
-- Built responsive web application with TypeScript and modern React patterns
-- Implemented error handling, data validation, and system monitoring
-- Deployed live application with 99.9% uptime and sub-200ms response times
-
-### **� Links & Resources**
-
-- **🌐 Live Application**: [crypto-pipeline-hvkhdclec-nishanth-gandhes-projects-101d2421.vercel.app](https://crypto-pipeline-hvkhdclec-nishanth-gandhes-projects-101d2421.vercel.app/)
-- **📂 GitHub Repository**: [github.com/NishanthGandhe/CryptoPipeline](https://github.com/NishanthGandhe/CryptoPipeline)
-- **👨‍💻 Developer**: [@NishanthGandhe](https://github.com/NishanthGandhe)
-
----
-
-**Built with ❤️ by Nishanth Gandhe** | ⭐ **Star this repository if you found it helpful!**
-
+MIT. See [LICENSE](LICENSE).

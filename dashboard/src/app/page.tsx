@@ -9,16 +9,11 @@ import { SkeletonLoader } from "./components/SkeletonLoader";
 
 export default function Page() {
   const [symbol, setSymbol] = useState("BTC-USD");
-  const { data, loading, error, symbols, refresh, isRefreshing, lastRefreshTime } = useCryptoData(symbol);
+  const { data, loading, error, symbols } = useCryptoData(symbol);
 
   useEffect(() => {
     const handleKeyPress = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'r' && !isRefreshing) {
-        e.preventDefault();
-        refresh();
-      }
-
-      if (symbols.length > 0 && !isRefreshing) {
+      if (symbols.length > 0) {
         const currentIndex = symbols.indexOf(symbol);
         if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
           e.preventDefault();
@@ -35,7 +30,7 @@ export default function Page() {
 
     window.addEventListener('keydown', handleKeyPress);
     return () => window.removeEventListener('keydown', handleKeyPress);
-  }, [symbol, symbols, refresh, isRefreshing]);
+  }, [symbol, symbols]);
 
   useState(() => {
     if (symbols.length > 0 && symbol !== symbols[0]) {
@@ -52,21 +47,10 @@ export default function Page() {
               Crypto Forecast
             </h1>
             <p className="mt-1 text-sm text-gray-500">
-              AI-driven price predictions and market insights
+              Archived Summer 2025 project: daily crypto price forecasts. Deployment is offline.
             </p>
           </div>
           <div className="flex items-center gap-4">
-            <button
-              onClick={refresh}
-              disabled={loading || isRefreshing}
-              title="Run data pipeline: Fetch latest prices and generate new forecasts using machine learning models"
-              className="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <svg className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
-              {isRefreshing ? "Updating Data..." : loading ? "Loading..." : "Refresh Data"}
-            </button>
             <a
               href="https://github.com/nishanthgandhe/CryptoPipeline"
               target="_blank"
@@ -84,20 +68,16 @@ export default function Page() {
               symbols={symbols}
               selectedSymbol={symbol}
               onSelectSymbol={setSymbol}
-              disabled={loading || symbols.length === 0 || isRefreshing}
+              disabled={loading || symbols.length === 0}
             />
           </div>
           {data && (
             <div className="flex items-center gap-4 text-sm text-gray-500">
-              <span>Last updated: {new Date().toLocaleTimeString()}</span>
-              {lastRefreshTime && (
-                <>
-                  <span className="hidden sm:block">•</span>
-                  <span className="hidden sm:block">Pipeline last run: {lastRefreshTime.toLocaleTimeString()}</span>
-                </>
+              {data.series.length > 0 && (
+                <span>Latest data: {data.series[data.series.length - 1].ds}</span>
               )}
               <span className="hidden sm:block">•</span>
-              <span className="hidden sm:block">⌘R to refresh • ←→ to navigate</span>
+              <span className="hidden sm:block">←→ to change symbol</span>
             </div>
           )}
         </div>
@@ -109,18 +89,6 @@ export default function Page() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
               <strong>Error:</strong> {error}
-            </div>
-          </div>
-        )}
-
-        {/* Data refresh in progress notification */}
-        {isRefreshing && (
-          <div className="mb-4 rounded-md border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">
-            <div className="flex items-center gap-2">
-              <svg className="h-4 w-4 text-blue-500 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
-              <strong>Updating:</strong> Running data pipeline to fetch latest prices and generate new forecasts. This may take a few minutes...
             </div>
           </div>
         )}
@@ -138,8 +106,7 @@ export default function Page() {
                     <svg className="h-4 w-4 text-yellow-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.728-.833-2.498 0L4.316 15.5c-.77.833.192 2.5 1.732 2.5z" />
                     </svg>
-                    <strong>Notice:</strong> Data may be stale. Last update was {daysSinceLastData} days ago. 
-                    <button onClick={refresh} className="underline hover:no-underline ml-1">Refresh</button>
+                    <strong>Notice:</strong> Data is stale. The last data point is {daysSinceLastData} days old.
                   </div>
                 </div>
               );
@@ -204,12 +171,12 @@ export default function Page() {
                       
                       <div className="space-y-3">
                         <div>
-                          <span className="text-sm font-medium text-gray-500">Model Performance</span>
-                          <p className="text-sm font-semibold text-green-700">{data.modelInfo.accuracy}</p>
+                          <span className="text-sm font-medium text-gray-500">Evaluation</span>
+                          <p className="text-sm text-gray-700">Not reliably evaluated. See Known limitations in the README.</p>
                         </div>
                         <div>
-                          <span className="text-sm font-medium text-gray-500">Training Data</span>
-                          <p className="text-sm text-gray-700">2+ years of historical data with technical indicators</p>
+                          <span className="text-sm font-medium text-gray-500">Model run</span>
+                          <p className="text-sm text-gray-700">{data.latestInsight ? new Date(data.latestInsight.created_at).toLocaleString() : "—"}</p>
                         </div>
                       </div>
                       
@@ -219,8 +186,8 @@ export default function Page() {
                           <p className="text-sm font-semibold text-gray-900">1-30 days ahead</p>
                         </div>
                         <div>
-                          <span className="text-sm font-medium text-gray-500">Update Frequency</span>
-                          <p className="text-sm text-gray-700">Daily at market close</p>
+                          <span className="text-sm font-medium text-gray-500">Forecast method</span>
+                          <p className="text-sm text-gray-700">Recursive: each day feeds the next</p>
                         </div>
                       </div>
                     </>

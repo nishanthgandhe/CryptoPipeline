@@ -2,13 +2,14 @@
 FastAPI wrapper for CryptoPipeline backend
 Converts the Python scripts into web API endpoints for deployment
 """
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import os
 import asyncio
+import secrets
 from datetime import datetime
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 import logging
 
 logging.basicConfig(level=logging.INFO)
@@ -16,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="CryptoPipeline API",
-    description="AI-powered cryptocurrency price prediction API",
+    description="Runs the CryptoPipeline scripts (ingest, forecast) as background jobs. Admin routes require a bearer token.",
     version="1.0.0"
 )
 
@@ -34,6 +35,24 @@ pipeline_status = {
     "last_error": None,
     "progress": ""
 }
+
+def require_admin(authorization: Optional[str] = Header(default=None)) -> None:
+    """Allow the request only with `Authorization: Bearer <ADMIN_TOKEN>`.
+
+    Fails closed: if ADMIN_TOKEN is not configured, admin routes return 503.
+    """
+    expected = os.environ.get("ADMIN_TOKEN", "")
+    if not expected:
+        raise HTTPException(status_code=503, detail="Admin routes are disabled: ADMIN_TOKEN is not configured")
+
+    scheme, _, supplied = (authorization or "").partition(" ")
+    if scheme != "Bearer" or not supplied or not secrets.compare_digest(supplied.encode(), expected.encode()):
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or invalid bearer token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
 
 class PipelineResponse(BaseModel):
     success: bool
@@ -107,7 +126,7 @@ async def run_pipeline_background():
     finally:
         pipeline_status["is_running"] = False
 
-@app.post("/refresh-data", response_model=PipelineResponse)
+@app.post("/refresh-data", response_model=PipelineResponse, dependencies=[Depends(require_admin)])
 async def refresh_data(background_tasks: BackgroundTasks):
     """Trigger the complete data pipeline refresh"""
     
@@ -130,7 +149,7 @@ async def refresh_data(background_tasks: BackgroundTasks):
         }
     )
 
-@app.post("/refresh-data-sync", response_model=PipelineResponse)
+@app.post("/refresh-data-sync", response_model=PipelineResponse, dependencies=[Depends(require_admin)])
 async def refresh_data_sync():
     
     if pipeline_status["is_running"]:
@@ -186,7 +205,7 @@ async def refresh_data_sync():
     finally:
         pipeline_status["is_running"] = False
 
-@app.post("/ingest-only")
+@app.post("/ingest-only", dependencies=[Depends(require_admin)])
 async def ingest_only():
     if pipeline_status["is_running"]:
         raise HTTPException(
@@ -218,7 +237,7 @@ async def ingest_only():
     finally:
         pipeline_status["is_running"] = False
 
-@app.post("/generate-forecasts")
+@app.post("/generate-forecasts", dependencies=[Depends(require_admin)])
 async def generate_forecasts():
     if pipeline_status["is_running"]:
         raise HTTPException(
